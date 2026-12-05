@@ -77,6 +77,29 @@ fn build_managed(factory: TunFactory, ctx: usize, peers: &BTreeSet<IpAddr>) -> R
     Ok(unsafe { AsyncDevice::from_fd(fd) }?)
 }
 
+#[cfg(windows)]
+fn windows_tun_builder(address: IpAddr) -> tun_rs::DeviceBuilder {
+    use sha2::{Digest, Sha256};
+
+    // Keep the Wintun GUID stable across reconnects so Windows can reuse its network profile.
+    let hash = Sha256::new().chain_update(b"veilmesh/wintun/");
+    let hash = match address {
+        IpAddr::V4(ip) => hash.chain_update(ip.octets()),
+        IpAddr::V6(ip) => hash.chain_update(ip.octets()),
+    }
+    .finalize();
+    let mut guid = [0; 16];
+    guid.copy_from_slice(&hash[..16]);
+    guid[6] = (guid[6] & 0x0f) | 0x80;
+    guid[8] = (guid[8] & 0x3f) | 0x80;
+    tun_rs::DeviceBuilder::new()
+        .name(format!(
+            "Veilmesh {}",
+            address.to_string().replace(':', "-")
+        ))
+        .device_guid(u128::from_be_bytes(guid))
+}
+
 impl Device {
     pub fn open(cfg: &Interface, platform: Platform) -> Result<Self> {
         let installed = BTreeSet::new();
@@ -87,17 +110,32 @@ impl Device {
             }
             #[cfg(any(target_os = "linux", target_os = "macos", windows))]
             Platform::Desktop => {
+                let address = cfg.address.addr();
+                #[cfg(windows)]
+                let b = windows_tun_builder(address);
+                #[cfg(not(windows))]
                 let b = tun_rs::DeviceBuilder::new().mtu(cfg.mtu);
                 #[cfg(target_os = "macos")]
                 let b = b.associate_route(false);
-                let tun = match cfg.address.addr() {
+                #[cfg(not(windows))]
+                let b = match address {
                     IpAddr::V4(a) => b.ipv4(a, 32, None),
                     IpAddr::V6(a) => b.ipv6(a, 128),
+                };
+                let tun = b
+                    .build_async()
+                    .context("create TUN (administrator/root or CAP_NET_ADMIN required)")?;
+                #[cfg(windows)]
+                {
+                    // Acquire the Wintun session before changing a potentially shared adapter.
+                    tun.set_mtu(cfg.mtu)?;
+                    match address {
+                        IpAddr::V4(a) => tun.set_network_address(a, 32, None)?,
+                        IpAddr::V6(a) => tun.add_address_v6(a, 128)?,
+                    }
                 }
-                .build_async()
-                .context("create TUN (administrator/root or CAP_NET_ADMIN required)")?;
                 let index = tun.if_index()?;
-                tracing::info!(interface=%tun.name()?, address=%cfg.address.addr(), "TUN up");
+                tracing::info!(interface=%tun.name()?, %address, "TUN up");
                 (
                     tun,
                     Routes::System {
