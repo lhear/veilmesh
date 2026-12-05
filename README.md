@@ -76,7 +76,7 @@ cargo clippy --locked --all-targets -- -D warnings
 
 详见[核心工作流](.github/workflows/build.yml)。
 
-创建、重新打开或更新拉取请求（PR）时，GitHub Actions 会构建各平台的核心包、Android App 和 Windows 桌面端。两个客户端会复用本次构建的同架构核心库。可在该次工作流的运行页面下载构建产物。
+创建、重新打开或更新拉取请求（PR）时，GitHub Actions 会构建各平台的核心包、Android App 和 Windows 桌面端。要手动测试构建，可在仓库的 Actions 页面选择「Core and release」，点击「Run workflow」并选择分支。两个客户端会复用本次构建的同架构核心库。可在该次工作流的运行页面下载构建产物。
 
 推送 `v1.2.3` 这类版本标签时，GitHub Actions 会执行相同的构建。全部通过后，发布流程会将 8 个核心包、2 个签名 APK、2 个 MSI、2 个桌面 ZIP 以及 `SHA256SUMS` 上传至同一个 GitHub Release。带预发布标识的标签（如 `v1.2.3-rc.1`）会发布为预发布版本。相关配置见[安卓 App 工作流](.github/workflows/android-app.yml)与[Windows 桌面工作流](.github/workflows/windows-app.yml)。
 
@@ -85,7 +85,7 @@ cargo clippy --locked --all-targets -- -D warnings
 - `ANDROID_KEYSTORE_BASE64`：现有 `signing.jks` 的 Base64 编码。
 - `ANDROID_KEYSTORE_PASSWORD`：别名 `veilmesh` 的 keystore 密码与私钥密码。
 
-发布的两个 APK 共用同一签名身份，以便覆盖安装使用相同密钥签名的旧版本。PR 构建使用临时签名。Release 流程使用当前仓库的 `GITHUB_TOKEN`，需具备 `contents: write` 权限。
+发布的两个 APK 共用同一签名身份，以便覆盖安装使用相同密钥签名的旧版本。PR 构建和手动构建使用临时签名。Release 流程使用当前仓库的 `GITHUB_TOKEN`，需具备 `contents: write` 权限。
 
 在支持网络命名空间和 TUN 的 Linux 系统上，安装 `nftables`、Mosquitto 和 Python 3.11 或更高版本后，即可运行以下端到端测试。
 

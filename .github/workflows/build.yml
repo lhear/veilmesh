@@ -3,6 +3,7 @@ on:
   push:
     tags: ['v*.*.*']
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -157,8 +158,8 @@ jobs:
     needs: android
     uses: ./.github/workflows/android-app.yml
     secrets:
-      ANDROID_KEYSTORE_BASE64: ${{ github.ref_type == 'tag' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
-      ANDROID_KEYSTORE_PASSWORD: ${{ github.ref_type == 'tag' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
+      ANDROID_KEYSTORE_BASE64: ${{ github.event_name == 'push' && github.ref_type == 'tag' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ github.event_name == 'push' && github.ref_type == 'tag' && secrets.ANDROID_KEYSTORE_PASSWORD || '' }}
 
   windows-app:
     needs: windows

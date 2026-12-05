@@ -3,7 +3,7 @@ import os
 import re
 from pathlib import Path
 
-if os.environ.get("GITHUB_REF_TYPE") != "tag":
+if os.environ.get("GITHUB_REF_TYPE") != "tag" or os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
     raise SystemExit(0)
 tag = os.environ["GITHUB_REF_NAME"]
 number = r"(?:0|[1-9][0-9]*)"
