@@ -33,6 +33,13 @@
       <RemoveFolder Id="RemoveAppFolder" On="uninstall"/>
     </Component></DirectoryRef>
     <ui:WixUI Id="WixUI_Minimal"/>
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="启动 Veilmesh"/>
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1"/>
+    <CustomAction Id="LaunchDesktop" FileRef="DesktopExe" ExeCommand="" Return="asyncNoWait"/>
+    <UI>
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchDesktop"
+               Condition="NOT Installed AND WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1" Order="1"/>
+    </UI>
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)"/>
   </Package>
 </Wix>
