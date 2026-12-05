@@ -1,16 +1,6 @@
 name: Windows desktop app
 on:
-  push:
-    branches: ['**']
-    paths: ['windows/**', 'src/**', 'Cargo.*', 'ci/**', '.github/workflows/windows-app.yml']
-  pull_request:
-    paths: ['windows/**', 'src/**', 'Cargo.*', 'ci/**', '.github/workflows/windows-app.yml']
-  workflow_dispatch:
   workflow_call:
-    inputs:
-      use-core-artifact:
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -21,43 +11,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {arch: x64, cpu: x86_64, vc: x64}
-          - {arch: arm64, cpu: aarch64, vc: amd64_arm64}
+        arch: [x64, arm64]
     env:
       ARCH: ${{ matrix.arch }}
-      TARGET: ${{ matrix.cpu }}-pc-windows-msvc
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: python ci/stamp-version.py
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
-      - if: '!inputs.use-core-artifact'
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ env.TARGET }}
-      - if: '!inputs.use-core-artifact'
-        uses: ilammy/msvc-dev-cmd@v1
-        with:
-          arch: ${{ matrix.vc }}
-      - if: '!inputs.use-core-artifact'
-        uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: windows-${{ matrix.arch }}
-      - if: inputs.use-core-artifact
-        uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v7
         with:
           name: core-windows-${{ matrix.arch }}
           path: native
       - name: Build WPF client and ZIP
         run: |
-          $params = @{ Architecture = $env:ARCH; OutputDirectory = "$PWD/payload" }
-          if (Test-Path native) {
-            Expand-Archive "native/veilmesh-windows-$env:ARCH.zip" native/archive
-            $params.NativeLibrary = "$PWD/native/archive/veilmesh/veilmesh.dll"
-          }
-          ./windows/build.ps1 @params
+          Expand-Archive "native/veilmesh-windows-$env:ARCH.zip" native/archive
+          ./windows/build.ps1 -Architecture $env:ARCH -OutputDirectory "$PWD/payload" -NativeLibrary "$PWD/native/archive/veilmesh/veilmesh.dll"
           New-Item -ItemType Directory -Force dist | Out-Null
           Compress-Archive -Path payload/* -DestinationPath "dist/veilmesh-windows-desktop-$env:ARCH.zip"
       - name: Build and verify MSI
@@ -69,7 +39,7 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./windows/build-msi.ps1 -Architecture $env:ARCH -PayloadDirectory payload -Wix $wix
           ./ci/check-windows-package.ps1 -Architecture $env:ARCH -PayloadDirectory payload -Msi "dist/veilmesh-windows-desktop-$env:ARCH.msi"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: app-windows-${{ matrix.arch }}
           path: |
