@@ -1,12 +1,15 @@
 use quinn::udp::{RecvMeta, Transmit};
 use quinn::{AsyncUdpSocket, Endpoint, EndpointConfig, Runtime, ServerConfig, UdpPoller};
+use socket2::SockRef;
 use std::io::{self, IoSliceMut};
 use std::net::{Ipv6Addr, SocketAddr, UdpSocket};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll};
-use tracing::warn;
+use tracing::{debug, warn};
+
+const UDP_RECEIVE_BUFFER: usize = 1024 * 1024;
 
 #[cfg(windows)]
 const MESSAGE_TOO_LONG: i32 = 10040;
@@ -30,6 +33,13 @@ pub fn bind(
 ) -> io::Result<(Endpoint, UdpSocket)> {
     let runtime = Arc::new(quinn::TokioRuntime);
     let sock = UdpSocket::bind(SocketAddr::from((ip, port)))?;
+    let socket_ref = SockRef::from(&sock);
+    // Give Quinn time to drain bursts without reducing a larger system buffer.
+    if socket_ref.recv_buffer_size().unwrap_or(0) < UDP_RECEIVE_BUFFER {
+        if let Err(error) = socket_ref.set_recv_buffer_size(UDP_RECEIVE_BUFFER) {
+            debug!(%error, "could not increase UDP receive buffer");
+        }
+    }
     sock.set_nonblocking(true)?;
     let punch = sock.try_clone()?;
     let socket = runtime.wrap_udp_socket(sock)?;

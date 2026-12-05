@@ -67,10 +67,12 @@ impl Identity {
         t.initial_mtu(udp_payload)
             .min_mtu(udp_payload)
             .mtu_discovery_config(None);
+        // Absorb bursts from the tunnel and UDP socket before Quinn evicts queued datagrams.
+        let datagram_buffer = 512 * 1024;
         t.max_concurrent_bidi_streams(0u8.into())
             .max_concurrent_uni_streams(0u8.into())
-            .datagram_receive_buffer_size(Some(64 * 1024))
-            .datagram_send_buffer_size(64 * 1024);
+            .datagram_receive_buffer_size(Some(datagram_buffer))
+            .datagram_send_buffer_size(datagram_buffer);
         let interval = u64::from(cfg.keepalive_secs);
         t.keep_alive_interval((interval > 0).then(|| Duration::from_secs(interval)));
         t.max_idle_timeout(Some(
