@@ -62,6 +62,7 @@ impl Identity {
         let public = public(&spki).context("invalid Ed25519 SPKI")?;
         let cert = Arc::new(CertifiedKey::new(vec![CertificateDer::from(spki)], signer));
         let mut t = quinn::TransportConfig::default();
+        t.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
         let udp_payload = cfg.mtu + 64;
         t.initial_mtu(udp_payload)
             .min_mtu(udp_payload)
@@ -230,6 +231,14 @@ mod tests {
         })
         .await
         .unwrap();
+        if let (Ok(out), Ok(incoming)) = (&out, &incoming) {
+            for connection in [out, incoming] {
+                assert!(connection
+                    .congestion_state()
+                    .into_any()
+                    .is::<quinn::congestion::Bbr>());
+            }
+        }
         (
             out.is_ok_and(|c| peer_key(&c) == Some(server.public)),
             incoming.is_ok_and(|c| peer_key(&c) == Some(client.public)),
