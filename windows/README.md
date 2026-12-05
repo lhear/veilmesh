@@ -1,0 +1,44 @@
+# Veilmesh Windows 桌面端
+
+适用于 Windows 10 与 Windows 11 的 `x64` 和 `arm64` 设备。请按实际架构下载对应安装包：运行 MSI 会安装到当前用户并创建开始菜单快捷方式；使用便携版时，解压完整发布包后双击 `Veilmesh.Desktop.exe` 即可。网络核心与 Wintun 驱动已随包内置。
+
+首次启动会自动生成房间、持久化的节点身份以及默认虚拟地址 `10.100.0.3/24`。在「网络配置」中可导入 Android 或其他桌面端导出的 TOML，也可导出当前房间配置。为同房间内的各设备配置互不冲突的虚拟地址，保存后点击「连接网络」，Windows 会为网络核心进程请求管理员权限。连接后可在「网络节点」中查看底层 IPv6 端点、公钥、SNI 与主机路由状态。
+
+窗口最小化后会缩入通知区域，双击托盘图标或再次运行程序可唤回窗口。处于连接状态时关闭主窗口或从托盘退出会弹出确认提示：选择「否」保留当前连接，选择「是」则断开连接并退出。
+
+「网络配置」中的「开机自启动」默认关闭。启用后，登录 Windows 时程序会自动启动到通知区域：
+
+- 若上次处于已连接状态，登录时会自动请求管理员权限并恢复连接（即便此前确认退出或重启电脑，也会记住开启状态）；
+- 若上次已手动点击「断开连接」，下次登录仅启动托盘而不自动重连；
+- 首次使用或从旧版升级时，默认按断开状态处理。
+
+卸载 MSI 会清理安装版对应的自启动快捷方式，但会保留当前用户的加密配置。
+
+本地配置通过 Windows DPAPI 按当前用户加密，保存在 `%LOCALAPPDATA%\Veilmesh\profile.dat`。导出房间文件时保留房间密钥与信令配置，同时剔除节点私钥、SNI、固定端点与本机 CA 文件路径；导入房间文件时沿用本机节点身份，若原虚拟地址处于同一网段则优先保留。
+
+## 从源码构建
+
+在 x64 版 Windows 上安装 Rust 的 MSVC 工具链和 Visual Studio C++ 构建工具后，打开 PowerShell，进入项目根目录。运行以下命令即可使用系统自带的 .NET Framework C# 编译器构建 x64 客户端。生成的文件位于 `dist\windows-desktop\`。
+
+```powershell
+.\windows\build.ps1
+```
+
+构建 ARM64 客户端还需要 .NET 10 SDK、Visual Studio 的 ARM64 C++ 构建工具和 `clang-cl` 编译器。首次构建前，先为 Rust 安装 Windows ARM64 目标平台的标准库，再运行构建脚本。
+
+```powershell
+rustup target add aarch64-pc-windows-msvc
+.\windows\build.ps1 -Architecture arm64
+```
+
+生成的文件位于 `dist\windows-desktop-arm64\`，其中已包含运行客户端所需的 .NET 运行时。
+
+如需打包 MSI 安装程序，请先安装 WiX `5.0.2` 及同版本 UI 扩展：
+
+```powershell
+dotnet tool install --global wix --version 5.0.2
+wix extension add -g WixToolset.UI.wixext/5.0.2
+.\windows\build-msi.ps1
+# 如已构建 arm64 客户端，可执行：
+.\windows\build-msi.ps1 -Architecture arm64
+```

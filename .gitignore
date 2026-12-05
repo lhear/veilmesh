@@ -1,0 +1,6 @@
+/target
+/veilmesh.toml
+/*.toml.key
+/dist
+/windows/bin/
+/windows/obj/

@@ -1,0 +1,87 @@
+name: Android app
+on:
+  push:
+    branches: ['**']
+    paths: ['android/**', 'src/**', 'include/**', 'Cargo.*', 'ci/**', '.github/actions/android-ndk/**', '.github/workflows/android-app.yml']
+  pull_request:
+    paths: ['android/**', 'src/**', 'include/**', 'Cargo.*', 'ci/**', '.github/actions/android-ndk/**', '.github/workflows/android-app.yml']
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      use-core-artifact:
+        type: boolean
+        default: false
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, cpu: x86_64, abi: x86_64}
+          - {arch: arm64, cpu: aarch64, abi: arm64-v8a}
+    env:
+      VEILMESH_ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 ci/stamp-version.py
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: ./.github/actions/android-ndk
+      - run: sdkmanager --install 'platforms;android-35' 'build-tools;35.0.0'
+      - if: '!inputs.use-core-artifact'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.cpu }}-linux-android
+      - if: '!inputs.use-core-artifact'
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: android-${{ matrix.arch }}
+      - if: inputs.use-core-artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: core-android-${{ matrix.arch }}
+          path: native
+      - if: inputs.use-core-artifact
+        run: |
+          lib="veilmesh/jniLibs/${{ matrix.abi }}/libveilmesh.so"
+          unzip -q "native/veilmesh-android-$VEILMESH_ARCH.zip" "$lib" -d native
+          echo "VEILMESH_NATIVE_LIBRARY=$PWD/native/$lib" >> "$GITHUB_ENV"
+      - name: Load release signing identity
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          : "${KEYSTORE:?Set ANDROID_KEYSTORE_BASE64 in repository secrets}"
+          : "${PASSWORD:?Set ANDROID_KEYSTORE_PASSWORD in repository secrets}"
+          umask 077
+          signing="$RUNNER_TEMP/veilmesh-signing"
+          mkdir -p "$signing"
+          printf '%s' "$KEYSTORE" | base64 --decode > "$signing/signing.jks"
+          printf '%s' "$PASSWORD" > "$signing/password"
+          echo "VEILMESH_SIGNING_DIR=$signing" >> "$GITHUB_ENV"
+      - name: Build and verify the signed APK
+        run: |
+          ./android/build.sh
+          apk="dist/veilmesh-android-$VEILMESH_ARCH.apk"
+          bt="$ANDROID_HOME/build-tools/35.0.0"
+          "$bt/apksigner" verify "$apk"
+          "$bt/zipalign" -c -P 16 4 "$apk"
+          "$bt/aapt" dump badging "$apk" | grep -Fx "native-code: '${{ matrix.abi }}'"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-android-${{ matrix.arch }}
+          path: dist/veilmesh-android-${{ matrix.arch }}.apk
+          if-no-files-found: error

@@ -1,0 +1,9 @@
+name: Install the Android native toolchain
+description: Use the same NDK and minimum API in both Android workflows
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        sdkmanager --install 'ndk;27.3.13750724'
+        echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.3.13750724" >> "$GITHUB_ENV"

@@ -1,0 +1,104 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation" xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+ Title="Veilmesh" Width="1030" Height="730" MinWidth="720" MinHeight="480" WindowStartupLocation="CenterScreen" Background="#F5F6F1"
+ FontFamily="Segoe UI, Microsoft YaHei UI" FontSize="14" Foreground="#173830" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+ <Window.Resources>
+  <SolidColorBrush x:Key="Ink" Color="#173830"/><SolidColorBrush x:Key="Muted" Color="#536B62"/>
+  <SolidColorBrush x:Key="Accent" Color="#145F4E"/><SolidColorBrush x:Key="Mint" Color="#E0EDE3"/>
+  <Style TargetType="Button">
+   <Setter Property="Padding" Value="16,8"/><Setter Property="Margin" Value="0"/><Setter Property="Foreground" Value="{StaticResource Ink}"/>
+   <Setter Property="Background" Value="#EEF2EB"/><Setter Property="BorderBrush" Value="#D9E2D9"/><Setter Property="BorderThickness" Value="1"/>
+   <Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Cursor" Value="Hand"/><Setter Property="MinHeight" Value="36"/>
+   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="Button">
+    <Grid><Border x:Name="Frame" CornerRadius="8" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}"/>
+     <Border x:Name="Shade" CornerRadius="8" Background="Transparent"/>
+     <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" RecognizesAccessKey="True"/>
+    </Grid>
+    <ControlTemplate.Triggers>
+     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Shade" Property="Background" Value="#1018614B"/></Trigger>
+     <Trigger Property="IsPressed" Value="True"><Setter TargetName="Shade" Property="Background" Value="#25204738"/></Trigger>
+     <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Frame" Property="BorderBrush" Value="#297C64"/><Setter TargetName="Frame" Property="BorderThickness" Value="2"/></Trigger>
+     <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".45"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
+    </ControlTemplate.Triggers>
+   </ControlTemplate></Setter.Value></Setter>
+  </Style>
+  <Style x:Key="Nav" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"><Setter Property="HorizontalContentAlignment" Value="Left"/><Setter Property="Padding" Value="14,11"/><Setter Property="Background" Value="Transparent"/><Setter Property="BorderBrush" Value="Transparent"/><Setter Property="Margin" Value="0,0,0,4"/></Style>
+  <Style x:Key="Card" TargetType="Border"><Setter Property="CornerRadius" Value="13"/><Setter Property="Background" Value="White"/><Setter Property="BorderThickness" Value="1"/><Setter Property="BorderBrush" Value="#DCE3D9"/><Setter Property="Padding" Value="20,16"/></Style>
+  <Style x:Key="Caption" TargetType="TextBlock"><Setter Property="Foreground" Value="{StaticResource Muted}"/><Setter Property="FontSize" Value="13"/></Style>
+  <Style x:Key="Section" TargetType="TextBlock"><Setter Property="FontSize" Value="19"/><Setter Property="FontWeight" Value="SemiBold"/><Setter Property="Margin" Value="0,24,0,12"/></Style>
+  <Style TargetType="TextBox"><Setter Property="Padding" Value="8,5"/><Setter Property="MinHeight" Value="32"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="BorderBrush" Value="#B6C8BD"/></Style>
+  <Style TargetType="PasswordBox"><Setter Property="Padding" Value="8,5"/><Setter Property="MinHeight" Value="32"/><Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="BorderBrush" Value="#B6C8BD"/></Style>
+ </Window.Resources>
+ <Grid>
+  <Grid.ColumnDefinitions><ColumnDefinition Width="174"/><ColumnDefinition/></Grid.ColumnDefinitions>
+  <Border Background="#FCFDF9" BorderBrush="#DAE2D8" BorderThickness="0,0,1,0" Padding="14,26,14,18">
+   <DockPanel>
+    <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Margin="4,0,0,34">
+     <Viewbox Width="34" Height="34"><Canvas Width="48" Height="48"><Rectangle Width="48" Height="48" RadiusX="11" RadiusY="11" Fill="#133E38"/><Path Fill="#CCF27C" Data="M9,14 L15,14 24,30 33,14 39,14 26,36 22,36Z M18,12 L30,12 24,22Z"/></Canvas></Viewbox>
+     <TextBlock Text="Veilmesh" Margin="9,0,0,0" FontSize="22" FontWeight="SemiBold" VerticalAlignment="Center"/>
+    </StackPanel>
+    <StackPanel DockPanel.Dock="Bottom"><Separator Background="#DCE5DC" Margin="4,0,4,14"/>
+     <TextBlock Text="本机状态" Style="{StaticResource Caption}" Margin="6,0,0,6"/>
+     <StackPanel Orientation="Horizontal" Margin="6,0"><Ellipse Name="RailDot" Width="8" Height="8" Fill="#87958B" Margin="0,0,8,0"/><TextBlock Name="RailStatus" Text="已断开"/></StackPanel>
+     <TextBlock Name="AppVersion" Style="{StaticResource Caption}" Margin="6,10,0,0" TextWrapping="Wrap"/>
+    </StackPanel>
+    <StackPanel>
+     <Button Name="NavHome" Style="{StaticResource Nav}" AutomationProperties.Name="网络概览"><StackPanel Orientation="Horizontal"><Path Stroke="#27634F" StrokeThickness="1.5" Width="19" Height="19" Stretch="Uniform" Data="M2,2 H9 V9 H2 Z M13,2 H20 V9 H13 Z M2,13 H9 V20 H2 Z M13,13 H20 V20 H13 Z"/><TextBlock Text="网络概览" Margin="12,0,0,0"/></StackPanel></Button>
+     <Button Name="NavPeers" Style="{StaticResource Nav}" AutomationProperties.Name="网络节点"><StackPanel Orientation="Horizontal"><Path Stroke="#27634F" StrokeThickness="1.5" Width="19" Height="19" Stretch="Uniform" Data="M9,5 A3,3 0 1 1 15,5 A3,3 0 1 1 9,5 M2,18 A3,3 0 1 1 8,18 A3,3 0 1 1 2,18 M16,18 A3,3 0 1 1 22,18 A3,3 0 1 1 16,18 M10,8 L6,15 M14,8 L18,15 M8,18 H16"/><TextBlock Text="网络节点" Margin="12,0,0,0"/></StackPanel></Button>
+     <Button Name="NavSettings" Style="{StaticResource Nav}" AutomationProperties.Name="网络配置"><StackPanel Orientation="Horizontal"><Path Stroke="#27634F" StrokeThickness="1.5" Width="19" Height="19" Stretch="Uniform" Data="M1,5 H7 M12,5 H21 M1,16 H13 M18,16 H21 M7,5 A2.5,2.5 0 1 1 12,5 A2.5,2.5 0 1 1 7,5 M13,16 A2.5,2.5 0 1 1 18,16 A2.5,2.5 0 1 1 13,16"/><TextBlock Text="网络配置" Margin="12,0,0,0"/></StackPanel></Button>
+    </StackPanel>
+   </DockPanel>
+  </Border>
+  <DockPanel Grid.Column="1" Margin="30,23,25,18">
+   <TextBlock Name="PageTitle" DockPanel.Dock="Top" FontSize="30" FontWeight="SemiBold" Margin="0,0,0,18" Text="网络概览"/>
+   <Border Name="Notice" DockPanel.Dock="Bottom" Background="#E3EDE4" CornerRadius="8" Padding="12,8" Margin="0,10,5,0" Visibility="Collapsed"><TextBlock Name="NoticeText" TextWrapping="Wrap"/></Border>
+   <Grid>
+    <ScrollViewer Name="HomePage" VerticalScrollBarVisibility="Auto" Padding="0,0,5,0">
+     <StackPanel>
+      <Border CornerRadius="15" Background="#153F38" Padding="24,20">
+       <Grid><Viewbox IsHitTestVisible="False" HorizontalAlignment="Right" Width="192" Opacity=".78" Stretch="Uniform">
+        <Canvas Width="220" Height="150" ClipToBounds="True">
+         <Path Stroke="#49715C" StrokeThickness="1" Data="M9,114 C36,31 111,1 173,25 S223,109 168,130 S60,149 33,113 S64,36 115,43 S179,90 148,115 S70,118 73,85 S133,48 149,74 S128,107 107,98"/>
+         <Path Stroke="#85B083" StrokeThickness="1.4" Data="M36,102 L89,55 146,79 185,40 M36,102 L119,124 146,79 M89,55 L185,40"/>
+         <Path Fill="#C9EB93" Data="M32,102 A4,4 0 1 0 40,102 A4,4 0 1 0 32,102 M85,55 A4,4 0 1 0 93,55 A4,4 0 1 0 85,55 M141,79 A5,5 0 1 0 151,79 A5,5 0 1 0 141,79 M181,40 A4,4 0 1 0 189,40 A4,4 0 1 0 181,40 M116,124 A3,3 0 1 0 122,124 A3,3 0 1 0 116,124"/>
+        </Canvas></Viewbox>
+        <StackPanel HorizontalAlignment="Left">
+         <TextBlock Text="本机虚拟地址" Foreground="#C4DBCD" FontSize="13"/>
+         <TextBlock Name="HeroIp" FontFamily="Consolas" FontSize="37" Foreground="White" FontWeight="Bold" Margin="0,4,0,15" TextWrapping="Wrap"/>
+         <Button Name="Connect" HorizontalAlignment="Left" Background="#CEEE97" Foreground="#133E38" BorderBrush="Transparent" MinWidth="100" Content="连接网络"/>
+        </StackPanel>
+       </Grid></Border>
+      <TextBlock Text="当前网络" Style="{StaticResource Section}"/>
+      <Border Style="{StaticResource Card}"><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="18"/><ColumnDefinition/></Grid.ColumnDefinitions>
+       <StackPanel><TextBlock Text="房间" Style="{StaticResource Caption}"/><TextBlock Name="Room" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,5,0,0"/></StackPanel>
+       <StackPanel Grid.Column="2"><TextBlock Text="信令服务器" Style="{StaticResource Caption}"/><TextBlock Name="Broker" FontSize="17" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Margin="0,5,0,0"/></StackPanel>
+      </Grid></Border>
+      <TextBlock Text="网络节点" Style="{StaticResource Section}"/>
+      <Border Style="{StaticResource Card}"><DockPanel>
+       <Button Name="SeePeers" DockPanel.Dock="Right" Content="查看节点" VerticalAlignment="Center"/>
+       <StackPanel><TextBlock Name="PeerTotal" FontSize="18" FontWeight="SemiBold"/><TextBlock Name="PeerHint" Margin="0,5,8,0" Style="{StaticResource Caption}" TextWrapping="Wrap"/></StackPanel>
+      </DockPanel></Border>
+     </StackPanel>
+    </ScrollViewer>
+    <ScrollViewer Name="PeersPage" Visibility="Collapsed" VerticalScrollBarVisibility="Auto" Padding="0,0,5,0"><StackPanel>
+     <Border Style="{StaticResource Card}"><StackPanel><TextBlock Text="本机节点" FontWeight="SemiBold" FontSize="17"/><TextBlock Name="LocalDetail" TextWrapping="Wrap" Margin="0,8,0,0"/>
+      <Button Name="CopyLocal" Content="复制本机信息" Margin="0,12,0,0" HorizontalAlignment="Left"/></StackPanel></Border>
+     <TextBlock Name="PeersHeading" Style="{StaticResource Section}"/>
+     <StackPanel Name="PeerRows"/>
+    </StackPanel></ScrollViewer>
+    <DockPanel Name="SettingsPage" Visibility="Collapsed">
+     <DockPanel Name="EditorFooter" DockPanel.Dock="Bottom" Margin="0,12,6,0" Visibility="Collapsed"><Button Name="Save" Content="保存配置" DockPanel.Dock="Right" Background="#175F4E" Foreground="White" BorderBrush="Transparent" MinWidth="100"/>
+      <TextBlock Name="EditState" Style="{StaticResource Caption}" VerticalAlignment="Center"/></DockPanel>
+     <ScrollViewer Name="SettingsScroll" Padding="0,0,5,0" VerticalScrollBarVisibility="Auto"><StackPanel>
+      <Border Style="{StaticResource Card}" Margin="0,0,0,12"><StackPanel>
+       <CheckBox Name="LoginStartupOption" Content="开机自启动" VerticalContentAlignment="Center" FontWeight="SemiBold" Padding="5,2"/>
+       <TextBlock Text="登录 Windows 后启动到通知区域。上次连接开关为开启时，会自动连接。" Style="{StaticResource Caption}" Margin="23,4,0,0" TextWrapping="Wrap"/>
+      </StackPanel></Border>
+      <WrapPanel Margin="0,0,0,12"><Button Name="Import" Content="导入配置" Margin="0,0,8,4"/><Button Name="Export" Content="导出房间" Margin="0,0,0,4"/></WrapPanel>
+      <Border Style="{StaticResource Card}"><StackPanel Name="BasicFields"><TextBlock Text="房间与接口" FontSize="17" FontWeight="SemiBold"/></StackPanel></Border>
+      <Border Style="{StaticResource Card}" Margin="0,12,0,0"><Expander Name="Advanced" Header="高级选项" HorizontalContentAlignment="Stretch" FontWeight="SemiBold"><StackPanel Name="AdvancedFields" TextElement.FontWeight="Normal"/></Expander></Border>
+     </StackPanel></ScrollViewer>
+    </DockPanel>
+   </Grid>
+  </DockPanel>
+ </Grid>
+</Window>

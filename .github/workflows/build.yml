@@ -1,0 +1,193 @@
+name: Core and release
+on:
+  push:
+    branches: ['**']
+    tags: ['v*.*.*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-24.04, arch: x64, cpu: x86_64}
+          - {os: ubuntu-24.04-arm, arch: arm64, cpu: aarch64}
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.cpu }}-unknown-linux-gnu
+      MUSL: ${{ matrix.cpu }}-unknown-linux-musl
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 ci/stamp-version.py
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.MUSL }}
+          components: rustfmt, clippy
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y musl-tools
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: linux-${{ matrix.arch }}
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --locked --all-targets --target "$TARGET" -- -D warnings
+      - run: cargo test --locked --target "$TARGET"
+      - name: Build glibc library and static CLI
+        run: |
+          cargo build --release --locked --target "$TARGET" --lib
+          cpu=${MUSL%%-*}
+          env "CC_${cpu}_unknown_linux_musl=musl-gcc" "CARGO_TARGET_${cpu^^}_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc" \
+            cargo build --release --locked --target "$MUSL" --bin veilmesh
+          bin="target/$MUSL/release/veilmesh"
+          if readelf -lW "$bin" | grep -q INTERP; then exit 1; fi
+          "$bin" --version
+          python3 ci/package-core.py linux "${{ matrix.arch }}" "target/$TARGET/release" --linux-cli "$bin"
+      - name: Exercise mesh transports and FFI
+        if: matrix.arch == 'x64'
+        run: |
+          sudo apt-get install -y mosquitto mosquitto-clients nftables
+          bin="target/$MUSL/release/veilmesh"
+          sudo tests/netns.sh "$bin"
+          sudo env VM_TEST_TRANSPORT=tls VM_TEST_A=fd10:100::2/64 VM_TEST_B=fd10:100::3/64 tests/netns.sh "$bin"
+          sudo env VM_TEST_TRANSPORT=wss VM_TEST_FFI="target/$TARGET/release/libveilmesh.so" tests/netns.sh "$bin"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-linux-${{ matrix.arch }}
+          path: dist/veilmesh-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+  darwin:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, cpu: x86_64}
+          - {arch: arm64, cpu: aarch64}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 ci/stamp-version.py
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.cpu }}-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: darwin-${{ matrix.arch }}
+      - name: Cross-compile with clang, ld64.lld and the macOS SDK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18 llvm-18
+          PATH="/usr/lib/llvm-18/bin:$PATH" ci/darwin.sh "${{ matrix.cpu }}"
+          python3 ci/package-core.py darwin "${{ matrix.arch }}" "target/${{ matrix.cpu }}-apple-darwin/release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-darwin-${{ matrix.arch }}
+          path: dist/veilmesh-darwin-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, cpu: x86_64, vc: x64}
+          - {arch: arm64, cpu: aarch64, vc: amd64_arm64}
+    env:
+      TARGET: ${{ matrix.cpu }}-pc-windows-msvc
+    steps:
+      - uses: actions/checkout@v4
+      - run: python ci/stamp-version.py
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ env.TARGET }}
+          components: clippy
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.vc }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: windows-${{ matrix.arch }}
+      - run: cargo clippy --locked --all-targets --target $env:TARGET -- -D warnings
+      - if: matrix.arch == 'x64'
+        run: cargo test --locked --target $env:TARGET
+      - run: cargo build --locked --release --target $env:TARGET
+      - run: python ci/package-core.py windows ${{ matrix.arch }} "target/$env:TARGET/release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-windows-${{ matrix.arch }}
+          path: dist/veilmesh-windows-${{ matrix.arch }}.zip
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {arch: x64, cpu: x86_64}
+          - {arch: arm64, cpu: aarch64}
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 ci/stamp-version.py
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.cpu }}-linux-android
+      - uses: ./.github/actions/android-ndk
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: android-${{ matrix.arch }}
+      - name: Build Android API 24 native library
+        env:
+          VEILMESH_ARCH: ${{ matrix.arch }}
+        run: |
+          source ci/android-env.sh
+          cargo build --locked --release --target "$android_target" --lib
+          python3 ci/package-core.py android "$VEILMESH_ARCH" "target/$android_target/release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-android-${{ matrix.arch }}
+          path: dist/veilmesh-android-${{ matrix.arch }}.zip
+          if-no-files-found: error
+
+  android-app:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: android
+    uses: ./.github/workflows/android-app.yml
+    with:
+      use-core-artifact: true
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+
+  windows-app:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: windows
+    uses: ./.github/workflows/windows-app.yml
+    with:
+      use-core-artifact: true
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [linux, darwin, windows, android, android-app, windows-app]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Publish complete release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash ci/release.sh release-assets
