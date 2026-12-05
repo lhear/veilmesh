@@ -8,4 +8,7 @@ mod packet;
 mod profile_api;
 mod signal;
 mod socket;
+mod tcp;
 mod tls;
+
+const PROTOCOL: &str = "veilmesh";

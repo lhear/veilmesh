@@ -27,7 +27,7 @@ public final class MeshService extends VpnService {
   private volatile boolean wanted;
   private volatile JSONObject iface;
   private long handle;
-  private ScheduledFuture<?> poll, restart;
+  private ScheduledFuture<?> poll, networkRefresh;
   private ConnectivityManager cm;
   private ConnectivityManager.NetworkCallback networkCallback;
   private String networkId;
@@ -164,15 +164,19 @@ public final class MeshService extends VpnService {
             String next = fingerprint();
             if (next.equals(networkId)) return;
             networkId = next;
-            if (restart != null) restart.cancel(false);
-            restart =
+            if (networkRefresh != null) networkRefresh.cancel(false);
+            networkRefresh =
                 worker.schedule(
                     () -> {
                       if (!wanted) return;
                       try {
-                        closeCore();
-                        state(STARTING);
-                        startCore();
+                        if (handle == 0) {
+                          startCore();
+                          return;
+                        }
+                        Network network = cm.getActiveNetwork();
+                        setUnderlyingNetworks(network == null ? null : new Network[] {network});
+                        Native.networkChanged(handle);
                       } catch (Exception e) {
                         failure(e);
                       }
@@ -336,7 +340,7 @@ public final class MeshService extends VpnService {
 
   private void cleanup() {
     tracking = false;
-    if (restart != null) restart.cancel(false);
+    if (networkRefresh != null) networkRefresh.cancel(false);
     if (networkCallback != null) {
       try {
         cm.unregisterNetworkCallback(networkCallback);

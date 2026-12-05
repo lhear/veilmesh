@@ -49,6 +49,7 @@ pub enum Update {
     Wake(Key, u64),
 }
 pub struct Bus {
+    pub reconnect: Arc<tokio::sync::Notify>,
     pub updates: mpsc::Receiver<Update>,
     pub connected: watch::Receiver<bool>,
     pub wake: mpsc::Sender<(Key, u64)>,
@@ -70,7 +71,7 @@ struct Room {
 impl Room {
     fn new(cfg: &Signal) -> Result<Self> {
         Ok(Self {
-            prefix: format!("veilmesh/v1/{}", tag(cfg.room.as_bytes())),
+            prefix: format!("{}/{}", crate::PROTOCOL, tag(cfg.room.as_bytes())),
             cipher: LessSafeKey::new(
                 UnboundKey::new(&AES_256_GCM, &config::key(&cfg.room_key)?)
                     .map_err(|_| anyhow!("invalid AES key"))?,
@@ -183,6 +184,8 @@ pub fn start(cfg: &Signal, local: Peer) -> Result<Bus> {
     let (events, updates) = mpsc::channel(128);
     let (wake, mut outgoing) = mpsc::channel(64);
     let (connection, connected) = watch::channel(false);
+    let reconnect = Arc::new(tokio::sync::Notify::new());
+    let changed = reconnect.clone();
     let task = tokio::spawn(async move {
         let mut backoff = 1;
         loop {
@@ -194,18 +197,26 @@ pub fn start(cfg: &Signal, local: Peer) -> Result<Bus> {
                 client,
                 ep: &ep,
             };
-            if let Err(e) = session
-                .run(eventloop, &mut local_rx, &mut outgoing, &mut backoff)
-                .await
-            {
-                warn!("MQTT connection: {e}");
+            tokio::select! {
+                result = session.run(eventloop, &mut local_rx, &mut outgoing, &mut backoff) => {
+                    if let Err(e) = result { warn!("MQTT connection: {e}"); }
+                }
+                _ = changed.notified() => {
+                    connection.send_replace(false);
+                    backoff = 1;
+                    continue;
+                }
             }
             connection.send_replace(false);
-            tokio::time::sleep(Duration::from_secs(backoff)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(backoff)) => (),
+                _ = changed.notified() => { backoff = 1; continue; }
+            }
             backoff = (backoff * 2).min(30);
         }
     });
     Ok(Bus {
+        reconnect,
         connected,
         local: local_tx,
         wake,
@@ -324,13 +335,6 @@ mod tests {
         let (client, mut eventloop) = AsyncClient::new(options(&cfg, "test".into()).unwrap(), 1);
         let (events, _updates) = mpsc::channel(1);
         let (connection, _connected) = watch::channel(false);
-        let session = Session {
-            room: &room,
-            client,
-            events: &events,
-            connection: &connection,
-            ep: "peer",
-        };
         let peer = Peer {
             public_key: [2; 32],
             address: "10.0.0.2".parse().unwrap(),
@@ -339,12 +343,28 @@ mod tests {
             boot: 17,
             mtu: 1280,
         };
+        let topic = room.topic(&peer.public_key, "peer");
+        let session = Session {
+            room: &room,
+            client,
+            events: &events,
+            connection: &connection,
+            ep: &topic,
+        };
         let (_tx, mut rx) = watch::channel(peer.clone());
         session.announce(&mut rx).await.unwrap();
         eventloop.clean();
         let Some(rumqttc::Request::Publish(packet)) = eventloop.pending.back() else {
             panic!("missing announcement")
         };
+        assert_eq!(
+            packet.topic,
+            format!(
+                "veilmesh/{}/peer/{}",
+                tag(cfg.room.as_bytes()),
+                tag(&peer.public_key)
+            )
+        );
         assert!(packet.retain);
         assert_eq!(packet.qos, QoS::AtLeastOnce);
         assert!(

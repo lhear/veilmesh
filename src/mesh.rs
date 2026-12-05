@@ -3,7 +3,7 @@ use crate::{
     device::{Device, Platform},
     net, packet,
     signal::{self, Bus, Peer, Update},
-    socket,
+    socket, tcp,
     tls::{self, Identity, Key, Trusted},
 };
 use anyhow::{anyhow, Context, Result};
@@ -12,6 +12,7 @@ use quinn::{Connection, Endpoint};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV6, UdpSocket},
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -135,6 +136,8 @@ pub(crate) struct PeerStatus {
 pub struct Mesh {
     #[cfg(any(windows, target_os = "android"))]
     directory: Option<watch::Sender<Vec<PeerStatus>>>,
+    network_change: Arc<tokio::sync::Notify>,
+    tcp: tcp::Streams,
     cfg: Config,
     broker_ip: Option<IpAddr>,
     identity: Identity,
@@ -148,6 +151,7 @@ pub struct Mesh {
     local: Peer,
     peers: HashMap<Key, Peer>,
     routes: HashMap<IpAddr, Key>,
+    held_routes: HashMap<IpAddr, Key>,
     links: HashMap<Key, Link>,
     pending: HashMap<Key, Pending>,
     pending_packets: usize,
@@ -198,6 +202,8 @@ impl Mesh {
         Ok(Self {
             #[cfg(any(windows, target_os = "android"))]
             directory: None,
+            network_change: Arc::default(),
+            tcp: tcp::Streams::new(local.address, local.mtu),
             cfg,
             broker_ip,
             identity,
@@ -211,6 +217,7 @@ impl Mesh {
             local,
             peers: Default::default(),
             routes: Default::default(),
+            held_routes: Default::default(),
             links: Default::default(),
             pending: Default::default(),
             pending_packets: 0,
@@ -226,6 +233,10 @@ impl Mesh {
         self
     }
 
+    pub(crate) fn network_change(&self) -> Arc<tokio::sync::Notify> {
+        self.network_change.clone()
+    }
+
     pub(crate) fn observe(&self) -> (watch::Receiver<bool>, watch::Receiver<Peer>) {
         (self.bus.connected.clone(), self.bus.local.subscribe())
     }
@@ -236,6 +247,7 @@ impl Mesh {
         let mut maintenance = time::interval(Duration::from_secs(1));
         maintenance.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         while !*stop.borrow() {
+            let deadline = self.tcp.deadline();
             tokio::select! {
                 _ = stop.changed() => break,
                 n = self.device.tun.recv(&mut buf) => {
@@ -247,6 +259,17 @@ impl Mesh {
                     self.outbound(&buf[..n]);
                 }
                 update = self.bus.updates.recv() => self.update(update.context("signal worker stopped")?)?,
+                event = self.tcp.events.recv() => {
+                    let event = event.context("TCP worker stopped")?;
+                    let key = event.peer();
+                    if let (Some(peer), Some(link)) = (self.peers.get(&key), self.links.get_mut(&key)) {
+                        if self.routes.get(&peer.address) == Some(&key) {
+                            link.last_data = Instant::now();
+                            self.tcp.event(event, peer, &link.conn, &self.device.tun);
+                        }
+                    }
+                }
+                _ = tcp::Streams::timer(deadline) => self.tcp.timers(&self.device.tun),
                 packet = self.recv.recv() => self.inbound(packet.context("data worker stopped")?)?,
                 incoming = self.endpoint.accept() => {
                     let incoming = incoming.context("QUIC endpoint stopped")?;
@@ -266,40 +289,62 @@ impl Mesh {
                     }
                 }
                 Some(res) = self.readers.join_next(), if !self.readers.is_empty() => res?,
-                _ = address_check.tick(), if self.cfg.interface.advertise_ipv6.is_none() => {
-                    let port = self.punch.local_addr()?.port();
-                    let addr = net::public_ipv6().map(|ip| SocketAddrV6::new(ip, port, 0, 0));
-                    if addr != self.local.endpoint {
-                        self.local.endpoint = addr;
-                        self.bus.local.send_replace(self.local.clone());
-                        if addr.is_some() {
-                            for key in self.links.keys() {
-                                self.pending.entry(*key).or_default();
-                            }
-                        }
-                        self.links.clear();
-                        self.hands = JoinSet::new();
-                        for pending in self.pending.values_mut() {
-                            pending.reset_path();
-                        }
-                        self.refresh_routes()?;
-                        info!(endpoint=?addr,"local IPv6 changed");
-                    }
+                _ = address_check.tick(), if self.cfg.interface.advertise_ipv6.is_none() => self.check_path(false)?,
+                _ = self.network_change.notified() => {
+                    self.check_path(true)?;
+                    self.bus.reconnect.notify_one();
                 }
-                _ = maintenance.tick(), if !self.pending.is_empty() || !self.links.is_empty() || self.route_retry.is_some() => self.maintain(),
+                _ = maintenance.tick(), if !self.pending.is_empty() || !self.links.is_empty() || self.route_retry.is_some() || !self.held_routes.is_empty() || deadline.is_some() => self.maintain(),
             }
         }
         self.endpoint.close(0u8.into(), b"shutdown");
         Ok(())
     }
+    fn check_path(&mut self, force: bool) -> Result<()> {
+        let i = &self.cfg.interface;
+        let ip = i.advertise_ipv6.or_else(net::public_ipv6);
+        if !force && ip == self.local.endpoint.map(|addr| *addr.ip()) {
+            return Ok(());
+        }
+        for key in self.links.keys() {
+            self.pending.entry(*key).or_default();
+        }
+        self.links.clear();
+        self.tcp.detach_all();
+        self.hands = JoinSet::new();
+        for pending in self.pending.values_mut() {
+            pending.reset_path();
+        }
+        if force && i.listen_port == 0 && ip.is_some() {
+            // A socket created on a previous Android default network can retain its network mark.
+            match socket::bind(
+                Some(self.identity.server(self.trusted.clone())?),
+                i.advertise_ipv6.unwrap_or(Ipv6Addr::UNSPECIFIED),
+                0,
+                i.mtu,
+            ) {
+                Ok((endpoint, punch)) => {
+                    self.endpoint = endpoint;
+                    self.punch = punch;
+                }
+                Err(error) => warn!(%error,"could not replace UDP socket after network change"),
+            }
+        }
+        let port = self.punch.local_addr()?.port();
+        self.local.endpoint = ip.map(|ip| SocketAddrV6::new(ip, port, 0, 0));
+        self.bus.local.send_replace(self.local.clone());
+        info!(endpoint=?self.local.endpoint,"local network changed");
+        self.refresh_routes()
+    }
+
     fn update(&mut self, update: Update) -> Result<()> {
         match update {
             Update::Snapshot => {
                 self.peers.clear();
                 self.links.clear();
+                self.tcp.detach_all();
                 self.pending.clear();
                 self.pending_packets = 0;
-                self.refresh_routes()?;
             }
             Update::Online(p) => {
                 if self.peers.get(&p.public_key) == Some(&p) {
@@ -309,6 +354,7 @@ impl Mesh {
                     return Ok(());
                 }
                 let was_connected = self.links.remove(&p.public_key).is_some();
+                self.tcp.detach(p.public_key);
                 if self
                     .peers
                     .get(&p.public_key)
@@ -348,6 +394,14 @@ impl Mesh {
                         self.bus.local.send_replace(self.local.clone());
                     }
                 } else {
+                    if p.endpoint.is_some()
+                        || self
+                            .peers
+                            .get(&p.public_key)
+                            .is_some_and(|old| old.boot != p.boot || old.address != p.address)
+                    {
+                        self.tcp.forget(p.public_key, &self.device.tun);
+                    }
                     self.peers.remove(&p.public_key);
                 }
             }
@@ -375,12 +429,40 @@ impl Mesh {
     fn refresh_routes(&mut self) -> Result<()> {
         let routes = peer_routes(&self.peers, &self.local, self.broker_ip);
         let keys: HashSet<_> = routes.values().copied().collect();
-        self.links.retain(|k, _| keys.contains(k));
+        let revoked: Vec<_> = self
+            .links
+            .keys()
+            .filter(|k| !keys.contains(*k))
+            .copied()
+            .collect();
+        for key in revoked {
+            self.links.remove(&key);
+            self.tcp.detach(key);
+        }
+        self.tcp.validate(&self.peers, &routes, &self.device.tun);
         self.retain_pending(|key, _| keys.contains(key));
         *self
             .trusted
             .write()
             .map_err(|_| anyhow!("trust store unavailable"))? = keys;
+        // Keep the OS route of a surviving TCP socket while MQTT rebuilds its directory.
+        // Authorization always uses the fresh routes below, never this grace period.
+        self.held_routes.extend(
+            self.routes
+                .iter()
+                .filter(|(ip, _)| !routes.contains_key(ip))
+                .map(|(ip, key)| (*ip, *key)),
+        );
+        let mut occupied: HashSet<_> = self.peers.values().map(|p| p.address).collect();
+        occupied.extend(
+            self.peers
+                .values()
+                .chain(std::iter::once(&self.local))
+                .filter_map(|p| p.endpoint.map(|e| IpAddr::V6(*e.ip()))),
+        );
+        occupied.extend(self.broker_ip);
+        self.held_routes
+            .retain(|ip, _| !occupied.contains(ip) && self.tcp.needs_route(*ip));
         self.routes = routes;
         self.sync_routes();
         Ok(())
@@ -403,7 +485,13 @@ impl Mesh {
         self.pending_packets = retained_packets;
     }
     fn sync_routes(&mut self) {
-        self.route_retry = match self.device.sync(self.routes.keys().copied().collect()) {
+        self.route_retry = match self.device.sync(
+            self.routes
+                .keys()
+                .chain(self.held_routes.keys())
+                .copied()
+                .collect(),
+        ) {
             Ok(()) => None,
             Err(e) => {
                 warn!("route update: {e:#}");
@@ -441,8 +529,17 @@ impl Mesh {
             return;
         }
         let Some(&key) = self.routes.get(&dst) else {
+            if let Some(key) = self.held_routes.get(&dst) {
+                self.tcp.held_packet(*key, data, &self.device.tun);
+            }
             return;
         };
+        let connection = self.links.get(&key).map(|link| &link.conn);
+        if let Some(peer) = self.peers.get(&key) {
+            if self.tcp.packet(peer, connection, data, &self.device.tun) {
+                return;
+            }
+        }
         if let Some(link) = self.links.get_mut(&key) {
             if link
                 .conn
@@ -453,6 +550,7 @@ impl Mesh {
                 return;
             }
             self.links.remove(&key);
+            self.tcp.detach(key);
         }
         let pending = self.pending.entry(key).or_default();
         queue_packet(pending, &mut self.pending_packets, data);
@@ -553,12 +651,8 @@ impl Mesh {
             }
             let _ = sender.send(Data::Closed(key, id)).await;
         });
-        if let Some(mut pending) = self.pending.remove(&key) {
-            self.pending_packets -= pending.packets.len();
-            for data in pending.packets.drain(..) {
-                let _ = conn.send_datagram(data);
-            }
-        }
+        self.tcp.connected(peer, &conn);
+        let pending = self.pending.remove(&key);
         info!(peer=%peer.address,"QUIC session established");
         self.links.insert(
             key,
@@ -567,6 +661,12 @@ impl Mesh {
                 last_data: Instant::now(),
             },
         );
+        if let Some(mut pending) = pending {
+            self.pending_packets -= pending.packets.len();
+            for data in pending.packets.drain(..) {
+                self.outbound(&data);
+            }
+        }
     }
     fn inbound(&mut self, data: Data) -> Result<()> {
         match data {
@@ -603,19 +703,30 @@ impl Mesh {
                     .is_some_and(|l| l.conn.stable_id() == id)
                 {
                     self.links.remove(&key);
+                    self.tcp.detach(key);
+                    if self.tcp.active(key) {
+                        self.pending.entry(key).or_default();
+                    }
                 }
             }
         }
         Ok(())
     }
     fn maintain(&mut self) {
-        if self.route_retry.is_some_and(|t| t <= Instant::now()) {
+        let held = self.held_routes.len();
+        self.held_routes.retain(|ip, _| self.tcp.needs_route(*ip));
+        if held != self.held_routes.len() || self.route_retry.is_some_and(|t| t <= Instant::now()) {
             self.sync_routes();
         }
         let linger = Duration::from_secs(self.cfg.interface.linger_secs.into());
         self.links
-            .retain(|_, link| link.last_data.elapsed() < linger);
+            .retain(|key, link| self.tcp.active(*key) || link.last_data.elapsed() < linger);
         self.retain_pending(|_, pending| pending.started.elapsed() < EPISODE);
+        for key in self.routes.values() {
+            if self.tcp.active(*key) && !self.links.contains_key(key) {
+                self.pending.entry(*key).or_default();
+            }
+        }
         for key in self.pending.keys().copied().collect::<Vec<_>>() {
             self.attempt(key, true);
         }

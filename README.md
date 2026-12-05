@@ -1,6 +1,6 @@
 # veilmesh
 
-`veilmesh` 通过 IPv6 QUIC 直连不同主机的虚拟 IP。各节点在 MQTT 房间内自动交换底层 IPv6 地址、UDP 端口、虚拟 IP、Ed25519 公钥和 SNI，且仅在发现对端且地址唯一时添加主机路由。访问对端虚拟 IP 的 TCP、UDP 和 ICMP 流量都会走同一条隧道。
+`veilmesh` 通过 IPv6 QUIC 直连不同主机的虚拟 IP。各节点在 MQTT 房间内自动交换底层 IPv6 地址、UDP 端口、虚拟 IP、Ed25519 公钥和 SNI，且仅在发现对端且地址唯一时添加主机路由。每条普通 TCP 连接使用一条独立的 QUIC 双向流。UDP 和 ICMP 使用同一条 QUIC 连接上的数据报。
 
 ## 快速启动两个节点
 
@@ -43,7 +43,8 @@ Windows 10 / 11 提供 `x64` 和 `arm64` 两种 MSI 安装包及便携 ZIP；And
 
 1. 调用 `veilmesh_start` 传入 UTF-8 格式的 TOML 与持久化的 `private_key`。桌面端可将网卡回调传为 `NULL`。返回非空句柄表示本地网络栈已就绪，MQTT 将在后台连接。
 2. Android 宿主需先获取系统 VPN 授权并启动 `VpnService`，再通过 JNI 注册建卡回调。首次回调的路由列表为空，后续回调会传入完整的对端列表。每次应使用新的 `Builder` 创建接口并返回 `detachFd()` 结果；旧文件描述符会在接口切换时由库关闭。回调在工作线程触发，JNI 桥接层需将该线程附加到 JVM。
-3. 使用 `veilmesh_running` 查询后台工作线程状态。停止时调用一次 `veilmesh_stop`，其返回值与错误缓冲区会报告后台错误。宿主需保证回调与上下文在 `veilmesh_stop` 返回前始终有效。
+3. 宿主收到默认网络变更通知后，可调用 `veilmesh_network_changed`。核心会重新检查底层地址并连接信令服务器，已建立的 TCP 连接有机会在新路径上继续传输。
+4. 使用 `veilmesh_running` 查询后台工作线程状态。停止时调用一次 `veilmesh_stop`，其返回值与错误缓冲区会报告后台错误。宿主需保证回调与上下文在 `veilmesh_stop` 返回前始终有效。
 
 以下 Kotlin 方法可放入 Android 的 `VpnService` 子类中供 JNI 回调调用。其中 `local` 为不带前缀的本地虚拟 IP，`peers` 为 C 回调传入的换行分隔对端地址列表：
 
@@ -89,12 +90,13 @@ cargo clippy --locked --all-targets -- -D warnings
 
 在支持网络命名空间和 TUN 的 Linux 系统上，安装 `nftables`、Mosquitto 和 Python 3.11 或更高版本后，即可运行以下端到端测试。
 
-测试为两个节点分别设置有状态防火墙，检查它们能否双向转发完整的 IP 数据包，并确认访问未加入组网的地址时，流量仍通过原有网卡发送。测试还会通过 TCP 传输 8 MiB 数据，核对传输前后的 SHA-256 摘要，并检查节点异常退出后能否撤销相应的路由、MQTT 服务器重启后能否恢复连接，以及程序正常退出后能否清理虚拟网卡。
+测试为两个节点分别设置有状态防火墙，检查它们能否双向转发完整的 IP 数据包，并确认访问未加入组网的地址时，流量仍通过原有网卡发送。测试还会核对 TCP 服务端看到的源地址和端口，验证并发连接、端口拒绝、连接重置和 UDP 回显。默认用例在传输过程中更换对端的底层 IPv6 地址，随后在原 TCP 连接上完成 8 MiB 传输并核对 SHA-256 摘要。测试结束前还会检查节点离线后的路由撤销、信令服务器重启后的恢复以及虚拟网卡的清理。设置 `VM_TEST_LOSS_PCT` 后，测试会通过独立网桥在两个方向分别引入指定比例的随机丢包，每个方向限速 250 Mbit/s 并增加 25 毫秒延迟。此用例另需安装 `ethtool`。
 
 ```sh
 sudo tests/netns.sh target/release/veilmesh
 sudo env VM_TEST_TRANSPORT=tls VM_TEST_A=fd10:100::2/64 VM_TEST_B=fd10:100::3/64 tests/netns.sh target/release/veilmesh
 sudo env VM_TEST_TRANSPORT=wss VM_TEST_FFI=target/release/libveilmesh.so tests/netns.sh target/release/veilmesh
+sudo env VM_TEST_TRANSPORT=tls VM_TEST_LOSS_PCT=5 tests/netns.sh target/release/veilmesh
 ```
 
 ## 许可证

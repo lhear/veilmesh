@@ -69,8 +69,10 @@ impl Identity {
             .mtu_discovery_config(None);
         // Absorb bursts from the tunnel and UDP socket before Quinn evicts queued datagrams.
         let datagram_buffer = 512 * 1024;
-        t.max_concurrent_bidi_streams(0u8.into())
+        t.max_concurrent_bidi_streams(crate::tcp::PER_PEER.into())
             .max_concurrent_uni_streams(0u8.into())
+            .stream_receive_window((4u32 * 1024 * 1024).into())
+            .receive_window((16u32 * 1024 * 1024).into())
             .datagram_receive_buffer_size(Some(datagram_buffer))
             .datagram_send_buffer_size(datagram_buffer);
         let interval = u64::from(cfg.keepalive_secs);
@@ -92,7 +94,7 @@ impl Identity {
             .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(
                 self.cert.clone(),
             )));
-        tls.alpn_protocols = vec![b"veilmesh/1".to_vec()];
+        tls.alpn_protocols = vec![crate::PROTOCOL.as_bytes().to_vec()];
         let mut cfg = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
         cfg.transport_config(self.transport.clone());
         Ok(cfg)
@@ -104,7 +106,7 @@ impl Identity {
             .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(
                 self.cert.clone(),
             )));
-        tls.alpn_protocols = vec![b"veilmesh/1".to_vec()];
+        tls.alpn_protocols = vec![crate::PROTOCOL.as_bytes().to_vec()];
         tls.send_tls13_tickets = 0;
         let mut cfg = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
         cfg.transport_config(self.transport.clone());

@@ -72,6 +72,10 @@ JNIEXPORT jbyteArray JNICALL API(status)(JNIEnv *env,jclass cls,jlong handle) {
     if(!veilmesh_running(s->mesh)) return NULL;
     return reply(env,veilmesh_android_status(s->mesh));
 }
+JNIEXPORT void JNICALL API(networkChanged)(JNIEnv *env,jclass cls,jlong handle) {
+    Session *s=(Session *)(uintptr_t)handle;
+    veilmesh_network_changed(s->mesh);
+}
 JNIEXPORT void JNICALL API(stop)(JNIEnv *env,jclass cls,jlong handle) {
     Session *s=(Session *)(uintptr_t)handle;
     char error[512];

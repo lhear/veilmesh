@@ -14,6 +14,8 @@ final class Native {
 
   static native byte[] status(long handle);
 
+  static native void networkChanged(long handle);
+
   static native void stop(long handle);
 
   static Object value(byte[] data) throws Exception {

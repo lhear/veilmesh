@@ -18,6 +18,7 @@ pub struct Handle {
     pub(crate) status: (watch::Receiver<bool>, watch::Receiver<crate::signal::Peer>),
     #[cfg(any(windows, target_os = "android"))]
     pub(crate) peers: watch::Receiver<Vec<crate::mesh::PeerStatus>>,
+    network_change: std::sync::Arc<tokio::sync::Notify>,
     stop: watch::Sender<bool>,
     worker: thread::JoinHandle<Result<()>>,
 }
@@ -68,7 +69,7 @@ fn start(config: &str, factory: Option<TunFactory>, ctx: usize) -> Result<Handle
                 #[cfg(any(windows, target_os = "android"))]
                 let mesh = mesh.with_directory(list);
                 ready
-                    .send(mesh.observe())
+                    .send((mesh.observe(), mesh.network_change()))
                     .map_err(|_| anyhow!("startup cancelled"))?;
                 mesh.run(rx).await
             })
@@ -78,9 +79,13 @@ fn start(config: &str, factory: Option<TunFactory>, ctx: usize) -> Result<Handle
         worker.join().map_err(|_| anyhow!("worker panicked"))??;
         anyhow::bail!("worker exited during startup");
     }
+    let (status, network_change) = status?;
+    #[cfg(not(any(target_os = "android", windows)))]
+    let _ = status;
     Ok(Handle {
+        network_change,
         #[cfg(any(target_os = "android", windows))]
-        status: status?,
+        status,
         #[cfg(any(windows, target_os = "android"))]
         peers,
         stop,
@@ -148,5 +153,16 @@ pub unsafe extern "C" fn veilmesh_stop(h: *mut Handle, error: *mut c_char, cap: 
             unsafe { write_error(error, cap, &format!("{e:#}")) };
             -1
         }
+    }
+}
+
+/// Recheck the default network while retaining local TCP state.
+///
+/// # Safety
+/// The handle must be live and must not be stopped concurrently.
+#[no_mangle]
+pub unsafe extern "C" fn veilmesh_network_changed(h: *const Handle) {
+    if let Some(handle) = unsafe { h.as_ref() } {
+        handle.network_change.notify_one();
     }
 }

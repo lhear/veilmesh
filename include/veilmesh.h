@@ -17,6 +17,8 @@ typedef int32_t (*veilmesh_tun_factory)(uintptr_t context, const char *peers);
  * error may be NULL; otherwise supply its writable capacity (includes NUL). */
 veilmesh_handle *veilmesh_start(const char *config, veilmesh_tun_factory factory,
                               uintptr_t context, char *error, size_t capacity);
+/* Notify a live node after a default-network change. May coalesce repeated notifications. */
+void veilmesh_network_changed(const veilmesh_handle *handle);
 int32_t veilmesh_running(const veilmesh_handle *handle);
 /* Signals shutdown, joins the worker, consumes handle. No other call may overlap stop.
  * Returns 0 on success, -1 on a runtime/argument error. */

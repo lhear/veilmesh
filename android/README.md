@@ -1,6 +1,6 @@
 # Veilmesh Android
 
-中文 Android 客户端复用与核心相同的 Rust 实现（MQTT、Ed25519、QUIC DATAGRAM 与 `tun-rs`）。提供 `veilmesh-android-arm64.apk`（`arm64-v8a`）和 `veilmesh-android-x64.apk`（`x86_64`），最低支持 Android 7.0（API 24）。
+中文 Android 客户端复用与核心相同的 Rust 实现（MQTT、Ed25519、QUIC 双向流、QUIC DATAGRAM 与 `tun-rs`）。提供 `veilmesh-android-arm64.apk`（`arm64-v8a`）和 `veilmesh-android-x64.apk`（`x86_64`），最低支持 Android 7.0（API 24）。
 
 ## 使用
 
@@ -19,7 +19,7 @@ sudo ./veilmesh init --join veilmesh-room.toml --address 10.100.0.3/24 --run
 
 本地配置在应用私有存储中通过 Android Keystore 的 AES-GCM 密钥加密保存。请注意，导出文件中包含房间密钥与 URL 凭据，任何拿到该文件的人均可读取这些信息。
 
-连接期间退回桌面后，前台服务会在后台维持运行。应用会监听系统默认网络及地址变化，在短暂合并重复网络通知后重建底层连接；如需手动断开，可在概览页或前台服务通知栏操作。虚拟网卡仅接收已发现对端的 `/32` 或 `/128` 主机路由，其余 IPv4 与 IPv6 流量仍由原有网络处理。手机与目标节点之间需要具备可达的 IPv6 UDP 路径。
+连接期间退回桌面后，前台服务会在后台维持运行。应用会监听系统默认网络及地址变化，合并短时间内重复的通知后，用新网络重新连接对端，并尝试恢复正在传输的 TCP 流；如需手动断开，可在概览页或前台服务通知栏操作。虚拟网卡仅接收已发现对端的 `/32` 或 `/128` 主机路由，其余 IPv4 与 IPv6 流量仍由原有网络处理。手机与目标节点之间需要具备可达的 IPv6 UDP 路径。
 
 ## 构建与签名
 

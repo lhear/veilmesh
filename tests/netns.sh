@@ -21,9 +21,24 @@ if [[ -n ${VM_TEST_FFI:-} ]]; then
     export VM_TEST_FFI=$(realpath "$VM_TEST_FFI")
     runner=(python3 "$(realpath "$(dirname "$0")/ffi_node.py")")
 fi
+test_dir=$(realpath "$(dirname "$0")")
 cd "$work"
 ip netns add nodeb
-ip link add wire-a type veth peer name wire-b
+if [[ -n ${VM_TEST_LOSS_PCT:-} ]]; then
+    # Apply loss after UDP segmentation so each datagram can be lost independently.
+    ip netns add router
+    ip -n router link add br0 type bridge stp_state 0 forward_delay 0
+    for side in a b; do
+        ip link add "wire-$side" type veth peer name "router-$side"
+        ethtool -K "wire-$side" gso off tso off gro off tx-udp-segmentation off >/dev/null
+        ip link set "router-$side" netns router
+        ip netns exec router ethtool -K "router-$side" gso off tso off gro off tx-udp-segmentation off >/dev/null
+        ip -n router link set "router-$side" master br0 up
+    done
+    ip -n router link set br0 up
+else
+    ip link add wire-a type veth peer name wire-b
+fi
 ip link set wire-b netns nodeb
 ip link set lo up
 ip link set wire-a up
@@ -38,7 +53,7 @@ ip -n nodeb -6 addr add 2001:db8::2/64 dev wire-b nodad
 ip -n nodeb route add default dev wire-b
 ip -n nodeb -6 route add default dev wire-b
 for node in a b; do
-    rules='table inet test { chain input { type filter hook input priority 0; policy accept; meta l4proto udp ct state != established counter drop; }; }'
+    rules="table inet test { chain input { type filter hook input priority 0; policy accept; iifname \"wire-$node\" meta l4proto udp ct state != established counter drop; }; }"
     if [[ $node == a ]]; then nft -f - <<< "$rules"; else ip netns exec nodeb nft -f - <<< "$rules"; fi
 done
 
@@ -99,39 +114,55 @@ wait_route
 bypass=10.100.0.99
 [[ $dst != *:* ]] || bypass=fd10:100::99
 ip route get "$bypass" | grep -q 'dev wire-a'
+# Let TCP trigger the first handshake. A closed port must refuse the connect.
+python3 - "$dst" <<'REFUSED'
+import socket, sys
+try:
+    with socket.create_connection((sys.argv[1], 9009), timeout=18):
+        raise AssertionError("closed port accepted a connection")
+except ConnectionRefusedError:
+    pass
+REFUSED
 ping -c 2 -w 10 -s "$([[ $dst == *:* ]] && echo 1232 || echo 1252)" "$dst"
 ip netns exec nodeb ping -c 1 -w 5 "$src"
-# Exercise TCP over the IP datagram path and check every byte after reassembly.
-ip netns exec nodeb python3 - "$dst" "$mode" <<'SERVER' &
-import hashlib, socket, subprocess, sys
+if [[ -n ${VM_TEST_LOSS_PCT:-} ]]; then
+    for side in a b; do
+        ip netns exec router tc qdisc add dev "router-$side" root netem delay 25ms rate 250mbit loss "${VM_TEST_LOSS_PCT}%"
+    done
+fi
+# Keep the same application socket across an underlay change, then verify EOF in both directions.
+ip netns exec nodeb python3 - "$dst" "$mode" "$src" "$bpid" <<'SERVER' &
+import hashlib, os, signal, socket, subprocess, sys, time
 with socket.create_server((sys.argv[1], 9010), family=socket.AF_INET6 if ":" in sys.argv[1] else socket.AF_INET) as listener:
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
     open("listening", "w").close()
-    conn, _ = listener.accept()
+    conn, source = listener.accept()
+    assert source[:2] == (sys.argv[3], 49100), source
     with conn:
         digest = hashlib.sha256()
         first = conn.recv(65536)
         assert first
         digest.update(first)
         if sys.argv[2] == "tcp":
+            # Pause reading while the sender fills its window, then switch paths.
+            time.sleep(0.3)
             subprocess.run(["ip", "-6", "addr", "add", "2001:db8::22/64", "dev", "wire-b", "nodad"], check=True)
             subprocess.run(["ip", "-6", "addr", "del", "2001:db8::2/64", "dev", "wire-b"], check=True)
-        conn.sendall(b"R")
+            if os.environ.get("VM_TEST_FFI"):
+                os.kill(int(sys.argv[4]), signal.SIGUSR1)
         while chunk := conn.recv(131072):
             digest.update(chunk)
         conn.sendall(digest.digest())
 SERVER
 server=$!
 for ((i=0; i<50; i++)); do [[ ! -e listening ]] || break; sleep .1; done
-python3 - "$dst" <<'CLIENT'
-import hashlib, socket, sys, time
-chunk = bytes(range(256)) * 256
+python3 - "$dst" "$src" <<'CLIENT'
+import hashlib, os, socket, sys, time
 digest = hashlib.sha256()
 start = time.monotonic()
-with socket.create_connection((sys.argv[1], 9010), timeout=60) as conn:
-    conn.sendall(chunk)
-    digest.update(chunk)
-    assert conn.recv(1) == b"R"
-    for _ in range(127):
+with socket.create_connection((sys.argv[1], 9010), timeout=60, source_address=(sys.argv[2], 49100)) as conn:
+    for _ in range(128):
+        chunk = os.urandom(65536)
         conn.sendall(chunk)
         digest.update(chunk)
     conn.shutdown(socket.SHUT_WR)
@@ -139,6 +170,19 @@ with socket.create_connection((sys.argv[1], 9010), timeout=60) as conn:
         assert result.read() == digest.digest()
 print(f"Verified 8 MiB TCP payload in {time.monotonic()-start:.3f} s")
 CLIENT
+wait "$server"
+if [[ -n ${VM_TEST_LOSS_PCT:-} ]]; then
+    for side in a b; do
+        ip netns exec router tc qdisc del dev "router-$side" root
+    done
+fi
+grep -q 'opening TCP stream' a.log
+if [[ $mode == tcp ]]; then grep -q 'resuming TCP stream' a.log; fi
+
+ip netns exec nodeb python3 "$test_dir/tcp_echo.py" server "$dst" &
+server=$!
+for ((i=0; i<50; i++)); do [[ ! -e echo-ready ]] || break; sleep .1; done
+python3 "$test_dir/tcp_echo.py" client "$dst"
 wait "$server"
 kill -9 "$bpid"
 wait "$bpid" 2>/dev/null || true
