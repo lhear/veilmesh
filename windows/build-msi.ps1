@@ -16,6 +16,9 @@ try {
     $license = [IO.File]::ReadAllText("$payload\LICENSE").Replace('\','\\').Replace('{','\{').Replace('}','\}')
     $license = $license -replace '\r?\n', '\par '
     [IO.File]::WriteAllText("$tempDir\license.rtf", '{\rtf1\ansi ' + $license + '}', [Text.Encoding]::ASCII)
-    & $Wix build "$PSScriptRoot\Installer.wxs" -arch $Architecture -culture zh-CN -ext $UIExtension -d "Payload=$payload" -d "Version=$($version.ToString(3))" -d "Icon=$PSScriptRoot\veilmesh.ico" -d "LicenseRtf=$tempDir\license.rtf" -intermediateFolder $tempDir -pdbtype none -o $OutputFile
+    & $Wix build "$PSScriptRoot\Installer.wxs" -arch $Architecture -culture zh-CN -ext $UIExtension `
+        -d "Payload=$payload" -d "Version=$($version.ToString(3))" -d "Icon=$PSScriptRoot\veilmesh.ico" `
+        -d "InstallerBackground=$PSScriptRoot\installer-background.png" -d "LicenseRtf=$tempDir\license.rtf" `
+        -intermediateFolder $tempDir -pdbtype none -o $OutputFile
     if ($LASTEXITCODE) { throw 'MSI build failed' }
 } finally { Remove-Item -LiteralPath $tempDir -Recurse -Force }

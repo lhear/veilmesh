@@ -40,6 +40,8 @@
       <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchDesktop"
                Condition="NOT Installed AND WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1" Order="1"/>
     </UI>
+    <!-- The transparent content area lets native controls share the dialog background. -->
+    <WixVariable Id="WixUIDialogBmp" Value="$(var.InstallerBackground)"/>
     <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)"/>
   </Package>
 </Wix>
