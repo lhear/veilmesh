@@ -262,6 +262,18 @@ impl Mesh {
                     };
                     anyhow::ensure!(n > 0, "TUN closed");
                     self.outbound(&buf[..n]);
+                    // Amortize stream framing over packets already waiting on the TUN.
+                    // Return to select regularly so control messages and timers stay responsive.
+                    for _ in 1..32 {
+                        match self.device.tun.try_recv(&mut buf) {
+                            Ok(0) => anyhow::bail!("TUN closed"),
+                            Ok(n) => self.outbound(&buf[..n]),
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                            Err(e) => return Err(e).context("read TUN"),
+                        }
+                    }
+                    self.tcp.flush_packets(&self.device.tun);
                 }
                 update = self.bus.updates.recv() => self.update(update.context("signal worker stopped")?)?,
                 event = self.tcp.events.recv(), if ready => {
@@ -713,6 +725,7 @@ impl Mesh {
             for data in pending.packets.drain(..) {
                 self.outbound(&data);
             }
+            self.tcp.flush_packets(&self.device.tun);
         }
     }
     fn inbound(&mut self, data: Data) -> Result<()> {

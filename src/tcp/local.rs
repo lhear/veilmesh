@@ -65,6 +65,22 @@ impl Local {
         self.sockets.get_mut(self.handle)
     }
 
+    pub fn ingest(&mut self, tun: &AsyncDevice, packet: &[u8]) -> Result<()> {
+        let time = TcpInstant::from_micros(self.clock.elapsed().as_micros() as i64);
+        let mut port = Port {
+            input: Some(packet),
+            scratch: &mut self.scratch,
+            tun: Some(tun),
+            error: None,
+        };
+        self.iface
+            .poll_ingress_single(time, &mut port, &mut self.sockets);
+        if let Some(error) = port.error {
+            return Err(error.into());
+        }
+        Ok(())
+    }
+
     pub fn poll(&mut self, tun: &AsyncDevice, input: Option<&[u8]>) -> Result<Option<Instant>> {
         // smoltcp also schedules its socket timeout for an idle established socket.
         // Arm it only while local payload is outstanding (e.g. a vanished host).
@@ -78,7 +94,20 @@ impl Local {
             tun: Some(tun),
             error: None,
         };
-        self.iface.poll(time, &mut port, &mut self.sockets);
+        if input.is_some() {
+            self.iface
+                .poll_ingress_single(time, &mut port, &mut self.sockets);
+        }
+        // smoltcp dispatches at most one segment per socket per poll. Drain a
+        // bounded burst before arming a timer for any remaining segments.
+        for _ in 0..32 {
+            if port.error.is_some()
+                || self.iface.poll_egress(time, &mut port, &mut self.sockets)
+                    == smoltcp::iface::PollResult::None
+            {
+                break;
+            }
+        }
         if let Some(error) = port.error {
             return Err(error.into());
         }

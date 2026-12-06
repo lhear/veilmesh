@@ -82,6 +82,7 @@ pub(crate) struct Streams {
     jobs: JoinSet<()>,
     budget: Arc<Semaphore>,
     next_timer: Option<Instant>,
+    dirty: Vec<FlowKey>,
 }
 impl Streams {
     pub fn new(host: IpAddr, mtu: u16) -> Self {
@@ -95,6 +96,7 @@ impl Streams {
             jobs: JoinSet::new(),
             budget: Arc::new(Semaphore::new(32 * 1024 * 1024)),
             next_timer: None,
+            dirty: Vec::new(),
         }
     }
     fn room(&self, peer: Key) -> bool {
@@ -311,9 +313,27 @@ impl Streams {
                 Err(e) => tracing::debug!("TCP open: {e:#}"),
             }
         } else {
-            self.drive(k, tun, Some(bytes));
+            let f = self.flows.get_mut(&k).unwrap();
+            if f.established && conn.is_some() {
+                match f.local.ingest(tun, bytes) {
+                    Ok(()) => {
+                        if !self.dirty.contains(&k) {
+                            self.dirty.push(k);
+                        }
+                    }
+                    Err(_) => self.remove(k, tun),
+                }
+            } else {
+                self.drive(k, tun, Some(bytes));
+            }
         }
         true
+    }
+
+    pub fn flush_packets(&mut self, tun: &AsyncDevice) {
+        while let Some(k) = self.dirty.pop() {
+            self.drive(k, tun, None);
+        }
     }
 
     pub fn event(&mut self, event: Event, peer: &Peer, conn: &Connection, tun: &AsyncDevice) {

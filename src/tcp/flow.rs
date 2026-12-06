@@ -70,13 +70,13 @@ pub(super) struct Flow {
     pub deadline: Option<Instant>,
     pub(super) recover_until: Option<Instant>,
     phase_until: Option<Instant>,
-    local: Local,
+    pub(super) local: Local,
     window: usize,
     peer_window: usize,
     next_growth: u64,
     extra: Option<OwnedSemaphorePermit>,
     syn: Option<Bytes>,
-    established: bool,
+    pub(super) established: bool,
     transport: Option<Transport>,
     // Absolute byte positions in the outbound direction.
     replay: Replay,
@@ -296,8 +296,8 @@ impl Flow {
             if self.peer_ready {
                 self.local.poll(tun, self.syn.take().as_deref())?;
             }
-        } else {
-            self.local.poll(tun, packet)?;
+        } else if let Some(packet) = packet {
+            self.local.ingest(tun, packet)?;
         }
         if !self.established && self.local.connected() {
             self.established = true;
@@ -358,6 +358,10 @@ impl Flow {
         }
         self.fill_writer();
         self.deadline = self.local.poll(tun, None)?;
+        ensure!(
+            self.local.socket().state() != State::Closed || self.applied_fin && self.local_fin,
+            "local TCP reset"
+        );
         if self.read_end && self.written_end {
             if matches!(self.local.socket().state(), State::Closed | State::TimeWait) {
                 return Ok(true);
