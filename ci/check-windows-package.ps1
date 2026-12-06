@@ -17,6 +17,23 @@ $db = $installer.OpenDatabase((Resolve-Path $Msi).Path, 0)
 $template = $db.SummaryInformation(0).Property(7).Split(';')[0]
 if ($template -ne $Architecture) { throw "Unexpected MSI platform: $template" }
 
+# A machine-wide install replaces the previous per-user Start menu entry.
+$view = $db.OpenView('SELECT `Directory_`, `Target` FROM `Shortcut`')
+$view.Execute()
+$shortcut = $view.Fetch()
+if ($null -eq $shortcut -or $shortcut.StringData(1) -ne 'ProgramMenuFolder' -or
+    $shortcut.StringData(2) -ne '[#DesktopExe]' -or $null -ne $view.Fetch()) {
+    throw 'Expected a single Start menu shortcut to the desktop executable'
+}
+$view.Close()
+$view = $db.OpenView('SELECT `FileName` FROM `RemoveFile` WHERE `DirProperty`=''UserPrograms'' AND `InstallMode`=1')
+$view.Execute()
+$cleanup = $view.Fetch()
+if ($null -eq $cleanup -or ($cleanup.StringData(1) -split '\|')[-1] -ne 'Veilmesh.lnk') {
+    throw 'Missing cleanup for the per-user Start menu shortcut'
+}
+$view.Close()
+
 # The registered service is installed on demand. MSI still owns its protected payload and shutdown.
 foreach ($query in @(
     'SELECT * FROM `ServiceControl` WHERE `Name`=''Veilmesh'' AND `Event`=162 AND `Wait`=1',

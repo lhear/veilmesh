@@ -38,6 +38,7 @@
     <DirectoryRef Id="INSTALLDIR"><Component Id="ShellLinks" Guid="488EBF60-3C78-45EB-9F14-E8AB1A9F506A">
       <RegistryValue Root="HKLM" Key="Software\Veilmesh\Installer" Name="Installed" Type="integer" Value="1" KeyPath="yes"/>
       <Shortcut Id="StartMenuEntry" Directory="ProgramMenuFolder" Name="Veilmesh" Target="[#DesktopExe]" WorkingDirectory="INSTALLDIR" Icon="AppIcon"/>
+      <RemoveFile Id="RemovePerUserStartMenuEntry" Directory="UserPrograms" Name="Veilmesh.lnk" On="install"/>
       <RemoveFile Id="RemoveLoginShortcut" Directory="UserStartup" Name="Veilmesh Desktop.lnk" On="uninstall"/>
       <RemoveFolder Id="RemoveAppFolder" On="uninstall"/>
     </Component></DirectoryRef>
