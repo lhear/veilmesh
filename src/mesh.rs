@@ -89,7 +89,7 @@ type Handshake = (Option<Key>, Result<Connection>);
 fn peer_routes(
     peers: &HashMap<Key, Peer>,
     local: &Peer,
-    broker: Option<IpAddr>,
+    broker: &HashSet<IpAddr>,
 ) -> HashMap<IpAddr, Key> {
     let mut owners = HashMap::new();
     for peer in peers.values() {
@@ -106,8 +106,8 @@ fn peer_routes(
     {
         owners.remove(&IpAddr::V6(*endpoint.ip()));
     }
-    if let Some(ip) = broker {
-        owners.remove(&ip);
+    for ip in broker {
+        owners.remove(ip);
     }
     owners
         .into_iter()
@@ -139,7 +139,7 @@ pub struct Mesh {
     network_change: Arc<tokio::sync::Notify>,
     tcp: tcp::Streams,
     cfg: Config,
-    broker_ip: Option<IpAddr>,
+    broker_ips: HashSet<IpAddr>,
     identity: Identity,
     trusted: Trusted,
     endpoint: Endpoint,
@@ -205,7 +205,7 @@ impl Mesh {
             network_change: Arc::default(),
             tcp: tcp::Streams::new(local.address, local.mtu),
             cfg,
-            broker_ip,
+            broker_ips: broker_ip.into_iter().collect(),
             identity,
             trusted,
             endpoint,
@@ -339,6 +339,14 @@ impl Mesh {
 
     fn update(&mut self, update: Update) -> Result<()> {
         match update {
+            Update::BrokerAddresses(ips, ready) => {
+                if ips != self.broker_ips || self.route_retry.is_some() {
+                    self.broker_ips = ips;
+                    self.refresh_routes()?;
+                }
+                let _ = ready.send(self.broker_ips.iter().all(|ip| !self.device.has_route(ip)));
+                return Ok(());
+            }
             Update::Snapshot => {
                 self.peers.clear();
                 self.links.clear();
@@ -427,7 +435,7 @@ impl Mesh {
         self.refresh_routes()
     }
     fn refresh_routes(&mut self) -> Result<()> {
-        let routes = peer_routes(&self.peers, &self.local, self.broker_ip);
+        let routes = peer_routes(&self.peers, &self.local, &self.broker_ips);
         let keys: HashSet<_> = routes.values().copied().collect();
         let revoked: Vec<_> = self
             .links
@@ -460,7 +468,7 @@ impl Mesh {
                 .chain(std::iter::once(&self.local))
                 .filter_map(|p| p.endpoint.map(|e| IpAddr::V6(*e.ip()))),
         );
-        occupied.extend(self.broker_ip);
+        occupied.extend(&self.broker_ips);
         self.held_routes
             .retain(|ip, _| !occupied.contains(ip) && self.tcp.needs_route(*ip));
         self.routes = routes;
@@ -760,20 +768,20 @@ mod tests {
         let a = peer(2, "fd00::2", "fd01::2");
         let b = peer(3, "fd00::3", "fd01::3");
         let mut peers = HashMap::from([(a.public_key, a.clone()), (b.public_key, b.clone())]);
-        let original = peer_routes(&peers, &local, None);
+        let original = peer_routes(&peers, &local, &HashSet::new());
         assert_eq!(original.len(), 2);
         for (ip, outer) in [("fd00::2", "fd01::4"), ("fd01::1", "fd00::2")] {
             let conflicting = peer(4, ip, outer);
             peers.insert(conflicting.public_key, conflicting.clone());
             assert_eq!(
-                peer_routes(&peers, &local, None),
+                peer_routes(&peers, &local, &HashSet::new()),
                 HashMap::from([(b.address, b.public_key)])
             );
             peers.remove(&conflicting.public_key);
-            assert_eq!(peer_routes(&peers, &local, None), original);
+            assert_eq!(peer_routes(&peers, &local, &HashSet::new()), original);
         }
         assert_eq!(
-            peer_routes(&peers, &local, Some(b.address)),
+            peer_routes(&peers, &local, &HashSet::from([b.address])),
             HashMap::from([(a.address, a.public_key)])
         );
     }

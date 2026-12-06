@@ -63,7 +63,11 @@ mosquitto_passwd -b -c passwords vm 'test@pwd'
 # The broker drops privileges before reading its keys.
 chown mosquitto passwords
 chmod 711 "$work"
-url="$mode://vm:test%40pwd@192.0.2.1:1883"
+# The connector must preserve the DNS name for TLS/WSS after selecting an IP.
+cp /etc/hosts hosts
+echo '192.0.2.1 broker.veilmesh.test' >> hosts
+mount --bind "$work/hosts" /etc/hosts
+url="$mode://vm:test%40pwd@broker.veilmesh.test:1883"
 cat > broker.conf <<CONF
 listener 1883 192.0.2.1
 allow_anonymous false
@@ -72,7 +76,7 @@ CONF
 if [[ $mode != tcp ]]; then
     openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=TestCA -keyout ca.key -out ca.crt 2>/dev/null
     openssl req -newkey rsa:2048 -nodes -subj /CN=broker -keyout server.key -out server.csr 2>/dev/null
-    openssl x509 -req -days 1 -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -extfile <(echo 'subjectAltName=IP:192.0.2.1') -out server.crt 2>/dev/null
+    openssl x509 -req -days 1 -in server.csr -CA ca.crt -CAkey ca.key -CAcreateserial -extfile <(echo 'subjectAltName=DNS:broker.veilmesh.test') -out server.crt 2>/dev/null
     chown mosquitto server.key
     cat >> broker.conf <<CONF
 certfile $work/server.crt

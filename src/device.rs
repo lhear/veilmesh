@@ -156,7 +156,6 @@ impl Device {
             installed,
         })
     }
-    #[cfg(any(windows, target_os = "android"))]
     pub(crate) fn has_route(&self, ip: &IpAddr) -> bool {
         self.installed.contains(ip)
     }

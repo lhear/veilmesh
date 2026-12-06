@@ -6,13 +6,15 @@ use anyhow::{anyhow, bail, ensure, Context, Result};
 use aws_lc_rs::aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM};
 use percent_encoding::percent_decode_str;
 use rumqttc::{
-    AsyncClient, Event, EventLoop, LastWill, MqttOptions, Packet, QoS, SubscribeFilter,
-    TlsConfiguration, Transport,
+    AsyncClient, Broker, Event, EventLoop, LastWill, MqttOptions, Packet, PublishOptions, QoS,
+    SubscribeFilter, TlsConfiguration, Transport,
 };
 use rustls::pki_types::{pem::PemObject, CertificateDer};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::HashSet,
+    io,
     net::{IpAddr, SocketAddrV6},
     sync::Arc,
     time::Duration,
@@ -43,6 +45,7 @@ enum Message {
     },
 }
 pub enum Update {
+    BrokerAddresses(HashSet<IpAddr>, tokio::sync::oneshot::Sender<bool>),
     Snapshot,
     Online(Peer),
     Offline(Key, u64),
@@ -139,9 +142,7 @@ fn options(cfg: &Signal, client_id: String) -> Result<MqttOptions> {
     if ws && url.path() == "/" {
         url.set_path("/mqtt");
     }
-    let addr = if ws { url.to_string() } else { host };
-    let mut opts = MqttOptions::new(client_id, addr, port);
-    if secure {
+    let mut opts = if secure {
         let mut roots = rustls::RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         if let Some(file) = &cfg.ca_file {
@@ -159,19 +160,71 @@ fn options(cfg: &Signal, client_id: String) -> Result<MqttOptions> {
             .with_root_certificates(roots)
             .with_no_client_auth();
         let tls = TlsConfiguration::Rustls(Arc::new(tls));
-        opts.set_transport(if ws {
-            Transport::Wss(tls)
+        if ws {
+            MqttOptions::websocket_with_tls_config(client_id, url.as_str(), tls)?
         } else {
-            Transport::Tls(tls)
-        });
-    }
+            let mut opts = MqttOptions::new(client_id, Broker::tcp(host, port));
+            opts.set_transport(Transport::Tls(tls));
+            opts
+        }
+    } else {
+        MqttOptions::new(client_id, Broker::tcp(host, port))
+    };
     if let Some((user, pwd)) = creds {
         opts.set_credentials(user, pwd);
     }
-    opts.set_keep_alive(Duration::from_secs(cfg.keep_alive_secs.into()))
+    opts.set_keep_alive(cfg.keep_alive_secs)
         .set_clean_session(true)
         .set_max_packet_size(8192, 8192);
     Ok(opts)
+}
+// Use exactly the DNS answers excluded from TUN routing. TLS and WebSocket
+// still use the configured hostname for SNI, certificate validation and Host.
+async fn connect_broker(
+    host: String,
+    options: rumqttc::NetworkOptions,
+    local: IpAddr,
+    events: mpsc::Sender<Update>,
+) -> io::Result<tokio::net::TcpStream> {
+    let addresses: Vec<_> = tokio::net::lookup_host(host)
+        .await?
+        .filter(|a| a.ip().to_canonical() != local)
+        .collect();
+    if addresses.is_empty() {
+        return Err(io::Error::other("no usable MQTT broker address"));
+    }
+    let (ready, applied) = tokio::sync::oneshot::channel();
+    let ips = addresses.iter().map(|a| a.ip().to_canonical()).collect();
+    events
+        .send(Update::BrokerAddresses(ips, ready))
+        .await
+        .map_err(io::Error::other)?;
+    if !applied.await.map_err(io::Error::other)? {
+        return Err(io::Error::other(
+            "MQTT broker route is still assigned to the TUN",
+        ));
+    }
+    let mut targets = addresses.into_iter();
+    let mut attempts = tokio::task::JoinSet::new();
+    let mut next_attempt = tokio::time::Instant::now();
+    let mut last_error = io::Error::other("no reachable MQTT broker address");
+    while targets.len() > 0 || !attempts.is_empty() {
+        tokio::select! {
+            _ = tokio::time::sleep_until(next_attempt), if targets.len() > 0 => {
+                let addr = targets.next().unwrap();
+                attempts.spawn(rumqttc::default_socket_connect(addr.to_string(), options.clone()));
+                next_attempt = tokio::time::Instant::now() + Duration::from_millis(250);
+            }
+            Some(result) = attempts.join_next(), if !attempts.is_empty() => {
+                match result.map_err(io::Error::other)? {
+                    Ok(socket) => return Ok(socket),
+                    Err(error) => last_error = error,
+                }
+                next_attempt = tokio::time::Instant::now();
+            }
+        }
+    }
+    Err(last_error)
 }
 pub fn start(cfg: &Signal, local: Peer) -> Result<Bus> {
     let room = Room::new(cfg)?;
@@ -185,8 +238,13 @@ pub fn start(cfg: &Signal, local: Peer) -> Result<Bus> {
         },
     )?;
     opts.set_last_will(LastWill::new(&ep, will, QoS::AtLeastOnce, true));
+    let local_ip = local.address;
     let (local_tx, mut local_rx) = watch::channel(local);
     let (events, updates) = mpsc::channel(128);
+    let route_events = events.clone();
+    opts.set_socket_connector(move |host, options| {
+        connect_broker(host, options, local_ip, route_events.clone())
+    });
     let (wake, mut outgoing) = mpsc::channel(64);
     let (connection, connected) = watch::channel(false);
     let reconnect = Arc::new(tokio::sync::Notify::new());
@@ -194,7 +252,7 @@ pub fn start(cfg: &Signal, local: Peer) -> Result<Bus> {
     let task = tokio::spawn(async move {
         let mut backoff = 1;
         loop {
-            let (client, eventloop) = AsyncClient::new(opts.clone(), 64);
+            let (client, eventloop) = AsyncClient::builder(opts.clone()).capacity(64).build();
             let session = Session {
                 connection: &connection,
                 room: &room,
@@ -241,7 +299,7 @@ impl Session<'_> {
         let msg = Message::Online(local.borrow_and_update().clone());
         let data = self.room.seal(self.ep, &msg)?;
         self.client
-            .publish(self.ep, QoS::AtLeastOnce, true, data)
+            .publish(self.ep, data, PublishOptions::at_least_once().retained())
             .await?;
         Ok(())
     }
@@ -264,7 +322,7 @@ impl Session<'_> {
                     let peer = local.borrow();
                     let msg = Message::Wake { from: peer.public_key, boot: peer.boot, target_boot };
                     let data = self.room.seal(&topic, &msg)?;
-                    let _ = self.client.try_publish(topic, QoS::AtMostOnce, false, data);
+                    let _ = self.client.try_publish(topic, data, PublishOptions::at_most_once());
                 }
             }
         }
@@ -300,10 +358,11 @@ impl Session<'_> {
                         info!("MQTT room subscribed");
                     }
                     Event::Incoming(Packet::Publish(p))=>{
-                        let update=match self.room.open(&p.topic,&p.payload) {
-                            Some(Message::Online(peer)) if peer.public_key!=key && p.topic==self.room.topic(&peer.public_key,"peer")=> Update::Online(peer),
-                            Some(Message::Offline{key:other,boot}) if other!=key && p.topic==self.room.topic(&other,"peer")=>Update::Offline(other,boot),
-                            Some(Message::Wake{from,boot:sender_boot,target_boot}) if !p.retain && p.topic==wake_topic && boot==target_boot=>Update::Wake(from,sender_boot),
+                        let Ok(topic) = std::str::from_utf8(&p.topic) else { continue };
+                        let update=match self.room.open(topic,&p.payload) {
+                            Some(Message::Online(peer)) if peer.public_key!=key && topic==self.room.topic(&peer.public_key,"peer")=> Update::Online(peer),
+                            Some(Message::Offline{key:other,boot}) if other!=key && topic==self.room.topic(&other,"peer")=>Update::Offline(other,boot),
+                            Some(Message::Wake{from,boot:sender_boot,target_boot}) if !p.retain && topic==wake_topic && boot==target_boot=>Update::Wake(from,sender_boot),
                             _=>continue,
                         };
                         self.events.send(update).await?;
@@ -338,7 +397,8 @@ mod tests {
             ca_pem: None,
         };
         let room = Room::new(&cfg).unwrap();
-        let (client, mut eventloop) = AsyncClient::new(options(&cfg, "test".into()).unwrap(), 1);
+        let (tx, requests) = flume::bounded(1);
+        let client = AsyncClient::from_senders(tx);
         let (events, _updates) = mpsc::channel(1);
         let (connection, _connected) = watch::channel(false);
         let peer = Peer {
@@ -359,12 +419,11 @@ mod tests {
         };
         let (_tx, mut rx) = watch::channel(peer.clone());
         session.announce(&mut rx).await.unwrap();
-        eventloop.clean();
-        let Some(rumqttc::Request::Publish(packet)) = eventloop.pending.back() else {
+        let Ok(rumqttc::Request::Publish(packet)) = requests.try_recv() else {
             panic!("missing announcement")
         };
         assert_eq!(
-            packet.topic,
+            std::str::from_utf8(&packet.topic).unwrap(),
             format!(
                 "veilmesh/{}/peer/{}",
                 tag(cfg.room.as_bytes()),
@@ -374,8 +433,45 @@ mod tests {
         assert!(packet.retain);
         assert_eq!(packet.qos, QoS::AtLeastOnce);
         assert!(
-            matches!(room.open(&packet.topic, &packet.payload), Some(Message::Online(p)) if p == peer)
+            matches!(room.open(std::str::from_utf8(&packet.topic).unwrap(), &packet.payload), Some(Message::Online(p)) if p == peer)
         );
+    }
+
+    #[tokio::test]
+    async fn broker_waits_for_route_exclusion_before_dialing() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, mut rx) = mpsc::channel(1);
+        let dial = tokio::spawn(connect_broker(
+            format!("localhost:{}", addr.port()),
+            Default::default(),
+            "10.0.0.2".parse().unwrap(),
+            tx,
+        ));
+        let Some(Update::BrokerAddresses(ips, applied)) = rx.recv().await else {
+            panic!("missing route update")
+        };
+        assert!(ips.contains(&addr.ip()));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), listener.accept())
+                .await
+                .is_err()
+        );
+        applied.send(true).unwrap();
+        assert_eq!(dial.await.unwrap().unwrap().peer_addr().unwrap(), addr);
+
+        let (tx, mut rx) = mpsc::channel(1);
+        let dial = tokio::spawn(connect_broker(
+            addr.to_string(),
+            Default::default(),
+            "10.0.0.2".parse().unwrap(),
+            tx,
+        ));
+        let Some(Update::BrokerAddresses(_, applied)) = rx.recv().await else {
+            panic!("missing route update")
+        };
+        applied.send(false).unwrap();
+        assert!(dial.await.unwrap().is_err());
     }
 
     #[test]
@@ -409,8 +505,8 @@ mod tests {
             keep_alive_secs: 45,
         };
         assert_eq!(
-            options(&cfg, "test".into()).unwrap().broker_address(),
-            ("[fd00::1]".into(), 1883)
+            options(&cfg, "test".into()).unwrap().broker().tcp_address(),
+            Some(("[fd00::1]", 1883))
         );
     }
 }
