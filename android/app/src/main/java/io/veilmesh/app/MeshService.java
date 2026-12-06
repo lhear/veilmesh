@@ -174,8 +174,6 @@ public final class MeshService extends VpnService {
                           startCore();
                           return;
                         }
-                        Network network = cm.getActiveNetwork();
-                        setUnderlyingNetworks(network == null ? null : new Network[] {network});
                         Native.networkChanged(handle);
                       } catch (Exception e) {
                         failure(e);
@@ -244,14 +242,14 @@ public final class MeshService extends VpnService {
       Builder b =
           new Builder()
               .setSession("Veilmesh")
+              .allowBypass()
               .setMtu(i.getInt("mtu"))
               .addAddress(addr, addr.contains(":") ? 128 : 32)
               .allowFamily(OsConstants.AF_INET)
               .allowFamily(OsConstants.AF_INET6);
       b.addDisallowedApplication(getPackageName());
       if (Build.VERSION.SDK_INT >= 29) b.setMetered(false);
-      Network underlay = cm.getActiveNetwork();
-      if (underlay != null) b.setUnderlyingNetworks(new Network[] {underlay});
+      // Core sockets follow the system default network, including during handover.
       for (String peer : peers.split("\n"))
         if (!peer.isEmpty()) b.addRoute(peer, peer.contains(":") ? 128 : 32);
       ParcelFileDescriptor fd = b.establish();
