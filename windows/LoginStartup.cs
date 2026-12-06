@@ -20,8 +20,7 @@ namespace Veilmesh.Desktop
 
         // Keep the installed and portable shortcuts distinct so MSI uninstall only removes its own.
         private static readonly string InstalledExe = Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            @"Programs\Veilmesh\Veilmesh.Desktop.exe");
+            ServiceSetup.InstallDir, "Veilmesh.Desktop.exe");
         private static readonly bool Installed = String.Equals(Exe, InstalledExe, StringComparison.OrdinalIgnoreCase);
         private static string Link(bool installed) {
             return Path.Combine(Folder, installed ? "Veilmesh Desktop.lnk" : "Veilmesh Portable.lnk");

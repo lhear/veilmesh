@@ -1,68 +1,46 @@
 using System;
-using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
-using System.Security.AccessControl;
 using System.Security.Principal;
+using System.Threading.Tasks;
 using Microsoft.Win32.SafeHandles;
 
 namespace Veilmesh.Desktop
 {
-    // Only the networking worker elevates. The desktop owns the pipe and the saved profile.
     internal sealed class Session : IDisposable
     {
         [DllImport("kernel32.dll", SetLastError = true)]
-        private static extern bool GetNamedPipeClientProcessId(SafePipeHandle pipe, out uint id);
-        [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool GetNamedPipeServerProcessId(SafePipeHandle pipe, out uint id);
 
-        private readonly NamedPipeServerStream pipe;
-        private BinaryReader reader;
-        private BinaryWriter writer;
-
-        private Session(string name)
-        {
-            var access = new PipeSecurity();
-            access.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null),
-                PipeAccessRights.FullControl, AccessControlType.Deny));
-            access.AddAccessRule(new PipeAccessRule(WindowsIdentity.GetCurrent().User,
-                PipeAccessRights.FullControl, AccessControlType.Allow));
-            access.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null),
-                PipeAccessRights.ReadWrite, AccessControlType.Allow));
-#if NET
-            pipe = NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-#else
-            pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
-#endif
-                PipeOptions.Asynchronous, 4096, 4096, access);
+        private readonly NamedPipeClientStream pipe;
+        private Session(string name) {
+            pipe = new NamedPipeClientStream(".", name, PipeAccessRights.ReadWrite, PipeOptions.Asynchronous,
+                                             TokenImpersonationLevel.Identification, HandleInheritability.None);
         }
 
         internal static Session Open(string config)
         {
-            string name = "Veilmesh-" + Guid.NewGuid().ToString("N");
-            var session = new Session(name);
-            try {
-                var start = new ProcessStartInfo {
-                    FileName = Program.ExePath, UseShellExecute = true, Verb = "runas",
-                    Arguments = "--worker " + name + " " + Process.GetCurrentProcess().Id
-                };
-                using (var worker = Process.Start(start)) {
-                    var wait = session.pipe.BeginWaitForConnection(null, null);
-                    using (var ready = wait.AsyncWaitHandle) {
-                        var elapsed = Stopwatch.StartNew();
-                        while (!ready.WaitOne(200)) {
-                            if (worker.HasExited || elapsed.Elapsed.TotalSeconds > 25)
-                                throw new IOException("无法联系网络进程，请重试。");
-                        }
-                        session.pipe.EndWaitForConnection(wait);
-                    }
-                    uint pid;
-                    if (!GetNamedPipeClientProcessId(session.pipe.SafePipeHandle, out pid) || pid != worker.Id)
-                        throw new IOException("网络进程身份验证失败。");
+            var profile = Native.Parse(config);
+            if (!String.IsNullOrEmpty(profile.signal.ca_file)) {
+                // Open the user's CA with desktop privileges before passing it to the service.
+                using (var file = File.OpenRead(profile.signal.ca_file)) {
+                    if (file.Length > 256 * 1024) throw new InvalidDataException("CA 文件超过 256 KiB。");
+                    using (var reader = new StreamReader(file, Profiles.Utf8))
+                        profile.signal.ca_pem = reader.ReadToEnd();
                 }
-                session.reader = new BinaryReader(session.pipe);
-                session.writer = new BinaryWriter(session.pipe);
+                profile.signal.ca_file = null;
+                config = Native.Toml(profile);
+            }
+            string name = Guid.NewGuid().ToString("N");
+            var session = new Session("Veilmesh-" + name);
+            try {
+                ServiceSetup.Start(name);
+                session.pipe.Connect(15000);
+                uint pid;
+                if (!GetNamedPipeServerProcessId(session.pipe.SafePipeHandle, out pid) ||
+                    pid == 0 || pid != ServiceSetup.ProcessId())
+                    throw new IOException("网络服务身份验证失败。");
                 session.Request<bool>(config);
                 return session;
             } catch { session.Dispose(); throw; }
@@ -70,9 +48,18 @@ namespace Veilmesh.Desktop
 
         private T Request<T>(string command)
         {
-            writer.Write(command);
-            writer.Flush();
-            var reply = Json.Deserialize<Reply<T>>(reader.ReadString());
+            var task = Exchange<T>(command);
+            if (Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(30))).GetAwaiter().GetResult() != task) {
+                Dispose();
+                throw new IOException("网络服务响应超时。");
+            }
+            return task.GetAwaiter().GetResult();
+        }
+
+        private async Task<T> Exchange<T>(string command)
+        {
+            await Write(pipe, command).ConfigureAwait(false);
+            var reply = Json.Deserialize<Reply<T>>(await Read(pipe).ConfigureAwait(false));
             if (reply.error != null) throw new IOException(reply.error);
             return reply.value;
         }
@@ -81,51 +68,31 @@ namespace Veilmesh.Desktop
         internal void Stop() { try { Request<bool>("stop"); } finally { Dispose(); } }
         public void Dispose() { pipe.Dispose(); }
 
-        private static void Send(BinaryWriter writer, object value)
-        {
-            writer.Write(Json.Serialize(value));
-            writer.Flush();
+        private const int FrameLimit = 2 * 1024 * 1024;
+        internal static async Task Write(Stream stream, string text) {
+            byte[] bytes = Profiles.Utf8.GetBytes(text);
+            if (bytes.Length > FrameLimit) throw new InvalidDataException("消息过长。");
+            byte[] size = BitConverter.GetBytes(bytes.Length);
+            await stream.WriteAsync(size, 0, size.Length).ConfigureAwait(false);
+            await stream.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
         }
 
-        internal static int Worker(string name, int parent)
-        {
-            Guid nonce;
-            if (!name.StartsWith("Veilmesh-", StringComparison.Ordinal) ||
-                !Guid.TryParseExact(name.Substring(9), "N", out nonce)) return 2;
-            IntPtr handle = IntPtr.Zero;
-            using (var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.None,
-                                                       TokenImpersonationLevel.Identification)) {
-                try {
-                    pipe.Connect(10000);
-                    uint pid;
-                    if (!GetNamedPipeServerProcessId(pipe.SafePipeHandle, out pid) || pid != parent) return 2;
-                    var reader = new BinaryReader(pipe);
-                    var writer = new BinaryWriter(pipe);
-                    try {
-                        handle = Native.Start(reader.ReadString());
-                        Send(writer, new { value = true });
-                        while (true) {
-                            string command = reader.ReadString();
-                            if (command == "stop" || Native.veilmesh_running(handle) == 0) {
-                                var owned = handle;
-                                handle = IntPtr.Zero;
-                                Native.Stop(owned);
-                                if (command != "stop") throw new IOException("组网进程已结束。");
-                                Send(writer, new { value = true });
-                                break;
-                            }
-                            if (command != "status") throw new InvalidDataException("未知操作。");
-                            Send(writer, new { value = Native.Status(handle) });
-                        }
-                    } catch (Exception e) {
-                        if (pipe.IsConnected) Send(writer, new { error = e.Message });
-                        return 1;
-                    }
-                } catch (IOException) { return 1; }
-                catch (TimeoutException) { return 1; }
-                finally { if (handle != IntPtr.Zero) Native.Stop(handle); }
+        private static async Task Fill(Stream stream, byte[] bytes) {
+            for (int offset = 0; offset < bytes.Length;) {
+                int n = await stream.ReadAsync(bytes, offset, bytes.Length - offset).ConfigureAwait(false);
+                if (n == 0) throw new EndOfStreamException();
+                offset += n;
             }
-            return 0;
+        }
+
+        internal static async Task<string> Read(Stream stream) {
+            byte[] size = new byte[4];
+            await Fill(stream, size).ConfigureAwait(false);
+            int n = BitConverter.ToInt32(size, 0);
+            if (n < 0 || n > FrameLimit) throw new InvalidDataException("消息长度无效。");
+            byte[] bytes = new byte[n];
+            await Fill(stream, bytes).ConfigureAwait(false);
+            return Profiles.Utf8.GetString(bytes);
         }
     }
 }

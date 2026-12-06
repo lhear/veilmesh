@@ -62,7 +62,7 @@
          <Path Fill="#C9EB93" Data="M32,102 A4,4 0 1 0 40,102 A4,4 0 1 0 32,102 M85,55 A4,4 0 1 0 93,55 A4,4 0 1 0 85,55 M141,79 A5,5 0 1 0 151,79 A5,5 0 1 0 141,79 M181,40 A4,4 0 1 0 189,40 A4,4 0 1 0 181,40 M116,124 A3,3 0 1 0 122,124 A3,3 0 1 0 116,124"/>
         </Canvas></Viewbox>
         <StackPanel HorizontalAlignment="Left">
-         <TextBlock Text="本机虚拟地址" Foreground="#C4DBCD" FontSize="13"/>
+         <TextBlock Text="本机虚拟地址" ToolTip="虚拟网卡仅连接组网节点。系统可能将其标为无 Internet 访问，上网流量仍走原来的网络。" Foreground="#C4DBCD" FontSize="13"/>
          <TextBlock Name="HeroIp" FontFamily="Consolas" FontSize="37" Foreground="White" FontWeight="Bold" Margin="0,4,0,15" TextWrapping="Wrap"/>
          <Button Name="Connect" HorizontalAlignment="Left" Background="#CEEE97" Foreground="#133E38" BorderBrush="Transparent" MinWidth="100" Content="连接网络"/>
         </StackPanel>

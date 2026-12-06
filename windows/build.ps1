@@ -21,7 +21,7 @@ if ($Architecture -eq 'arm64') {
     dotnet publish "$PSScriptRoot\Veilmesh.Arm64.csproj" -c Release -o $OutputDirectory
 } else {
     $framework = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
-    $refs = @('Microsoft.CSharp','System','System.Core','System.Drawing','System.Security','System.Web.Extensions','System.Windows.Forms','System.Xaml') | ForEach-Object { "/r:$framework\$_.dll" }
+    $refs = @('Microsoft.CSharp','System','System.Core','System.Drawing','System.Security','System.ServiceProcess','System.Web.Extensions','System.Windows.Forms','System.Xaml') | ForEach-Object { "/r:$framework\$_.dll" }
     $refs += @('WindowsBase','PresentationCore','PresentationFramework') | ForEach-Object { "/r:$framework\WPF\$_.dll" }
     $sources = (Get-ChildItem "$PSScriptRoot\*.cs").FullName
     & "$framework\csc.exe" /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 /warnaserror+ "/out:$OutputDirectory\Veilmesh.Desktop.exe" "/win32manifest:$PSScriptRoot\app.manifest" "/win32icon:$PSScriptRoot\veilmesh.ico" "/resource:$PSScriptRoot\MainWindow.xaml,MainWindow.xaml" @refs @sources

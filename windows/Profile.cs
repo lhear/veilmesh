@@ -13,6 +13,7 @@ namespace Veilmesh.Desktop
         public string room_key { get; set; }
         public int keep_alive_secs { get; set; }
         public string ca_file { get; set; }
+        public string ca_pem { get; set; }
     }
 
     internal sealed class Interface
@@ -125,6 +126,7 @@ namespace Veilmesh.Desktop
             room.@interface.sni = "";
             room.@interface.advertise_ipv6 = null;
             room.signal.ca_file = null;
+            room.signal.ca_pem = null;
             WriteAtomic(path, Utf8.GetBytes(Native.Toml(room)));
         }
     }

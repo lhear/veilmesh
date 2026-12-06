@@ -27,7 +27,7 @@ sni = ""
 
 ## 参数与行为细节
 
-- **MQTT 连接与凭据**：`tcp://`、`tls://` 和 `wss://` 的默认端口分别为 `1883`、`8883`、`443`。`wss://` 默认路径为 `/mqtt`，并支持自定义路径与查询参数；URL 用户名和密码支持百分号编码。TLS 与 WSS 会校验 broker 证书，可通过 `ca_file` 追加自定义 PEM CA。使用 `tcp://` 时，MQTT 登录凭据会以明文传输。
+- **MQTT 连接与凭据**：`tcp://`、`tls://` 和 `wss://` 的默认端口分别为 `1883`、`8883`、`443`。`wss://` 默认路径为 `/mqtt`，并支持自定义路径与查询参数；URL 用户名和密码支持百分号编码。TLS 与 WSS 会校验 broker 证书，可通过 `ca_file` 追加自定义 PEM CA，也可以通过 `ca_pem` 直接提供 PEM 证书内容。使用 `tcp://` 时，MQTT 登录凭据会以明文传输。
 - **IPv6 Broker 主机名**：通过 TLS 连接 IPv6 MQTT broker 时，请填写可解析到 IPv6 的 DNS 主机名；TLS MQTT 目前不支持直接填写 IPv6 字面量地址。
 - **房间密钥**（`room_key`）和**节点私钥**（`private_key`）均采用不带填充符的 Base64URL 编码。运行 `veilmesh keygen --room` 可生成 32 字节的房间密钥。运行 `veilmesh keygen` 可生成 PKCS#8 DER 格式的 P-384 节点私钥。
 - **使用命令行程序启动节点时**，若 `private_key` 为空，程序会在配置文件所在目录读取对应的私钥文件。例如，配置文件 `veilmesh.toml` 对应的私钥文件是 `veilmesh.toml.key`。如果私钥文件不存在，程序会生成并保存私钥，供后续启动时使用。Windows 桌面客户端将节点私钥和其他配置一起加密，保存在当前用户的 `%LOCALAPPDATA%\Veilmesh\profile.dat` 中。

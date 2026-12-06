@@ -1,6 +1,6 @@
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package Name="Veilmesh Desktop" Manufacturer="Veilmesh" Version="$(var.Version)"
-           UpgradeCode="7545AC34-00CA-4BEB-BDE1-A78684B5E80A" Scope="perUser" Language="2052" Codepage="936">
+           UpgradeCode="7545AC34-00CA-4BEB-BDE1-A78684B5E80A" Scope="perMachine" Language="2052" Codepage="936">
     <SummaryInformation Description="Veilmesh Windows 桌面端" />
     <Property Id="WINDOWS_MAJOR">
       <RegistrySearch Id="ReadWindowsMajor" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentMajorVersionNumber" Type="raw" Bitness="always64"/>
@@ -10,26 +10,35 @@
     <MediaTemplate EmbedCab="yes"/>
     <Icon Id="AppIcon" SourceFile="$(var.Icon)"/>
     <Property Id="ARPPRODUCTICON" Value="AppIcon"/>
-    <StandardDirectory Id="LocalAppDataFolder">
-      <Directory Id="ProgramsDir" Name="Programs"><Directory Id="INSTALLDIR" Name="Veilmesh"/></Directory>
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLDIR" Name="Veilmesh"><Directory Id="SERVICEDIR" Name="Service"/></Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder"/>
-    <StandardDirectory Id="StartupFolder"/>
+    <StandardDirectory Id="AppDataFolder"><Directory Id="UserMicrosoft" Name="Microsoft">
+      <Directory Id="UserWindows" Name="Windows"><Directory Id="UserStartMenu" Name="Start Menu">
+        <Directory Id="UserPrograms" Name="Programs"><Directory Id="UserStartup" Name="Startup"/></Directory>
+      </Directory></Directory>
+    </Directory></StandardDirectory>
     <Feature Id="Desktop" Title="Veilmesh" Level="1">
       <ComponentGroupRef Id="Files"/>
       <ComponentRef Id="ShellLinks"/>
     </Feature>
     <ComponentGroup Id="Files" Directory="INSTALLDIR">
-      <Component Id="App" Guid="F6CC6FE5-5986-49D3-A09D-02EF7880BC75"><File Id="DesktopExe" Source="$(var.Payload)\Veilmesh.Desktop.exe" /></Component>
-      <Component Id="Core" Guid="7AA4B0D2-C6CA-4B23-8057-C36C53838742"><File Source="$(var.Payload)\veilmesh.dll"/></Component>
+      <Component Id="App" Guid="F6CC6FE5-5986-49D3-A09D-02EF7880BC75"><File Id="DesktopExe" Source="$(var.Payload)\Veilmesh.Desktop.exe">
+        <CopyFile Id="ServiceHost" DestinationDirectory="SERVICEDIR" DestinationName="Veilmesh.Service.exe"/>
+      </File>
+      <ServiceControl Id="ManageService" Name="Veilmesh" Stop="both" Remove="uninstall" Wait="yes"/></Component>
+      <Component Id="Core" Guid="7AA4B0D2-C6CA-4B23-8057-C36C53838742"><File Id="CoreDll" Source="$(var.Payload)\veilmesh.dll" CompanionFile="DesktopExe">
+        <CopyFile Id="ServiceCore" DestinationDirectory="SERVICEDIR"/>
+      </File></Component>
       <Component Id="Readme" Guid="7CB7080E-2B18-4509-9D1A-500CE17118D3"><File Source="$(var.Payload)\README.md"/></Component>
       <Component Id="License" Guid="B82FA6C8-F1F4-4FB8-8660-6416CF5FBB7B"><File Source="$(var.Payload)\LICENSE"/></Component>
       <Component Id="WintunLicense" Guid="3DE6EF68-D6BD-4FD0-866B-B1D65447828A"><File Source="$(var.Payload)\Wintun.txt"/></Component>
     </ComponentGroup>
     <DirectoryRef Id="INSTALLDIR"><Component Id="ShellLinks" Guid="488EBF60-3C78-45EB-9F14-E8AB1A9F506A">
-      <RegistryValue Root="HKCU" Key="Software\Veilmesh\Installer" Name="Installed" Type="integer" Value="1" KeyPath="yes"/>
+      <RegistryValue Root="HKLM" Key="Software\Veilmesh\Installer" Name="Installed" Type="integer" Value="1" KeyPath="yes"/>
       <Shortcut Id="StartMenuEntry" Directory="ProgramMenuFolder" Name="Veilmesh" Target="[#DesktopExe]" WorkingDirectory="INSTALLDIR" Icon="AppIcon"/>
-      <RemoveFile Id="RemoveLoginShortcut" Directory="StartupFolder" Name="Veilmesh Desktop.lnk" On="uninstall"/>
+      <RemoveFile Id="RemoveLoginShortcut" Directory="UserStartup" Name="Veilmesh Desktop.lnk" On="uninstall"/>
       <RemoveFolder Id="RemoveAppFolder" On="uninstall"/>
     </Component></DirectoryRef>
     <ui:WixUI Id="WixUI_Minimal"/>

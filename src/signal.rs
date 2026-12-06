@@ -149,6 +149,11 @@ fn options(cfg: &Signal, client_id: String) -> Result<MqttOptions> {
                 roots.add(cert?)?;
             }
         }
+        if let Some(pem) = &cfg.ca_pem {
+            for cert in CertificateDer::pem_slice_iter(pem.as_bytes()) {
+                roots.add(cert?)?;
+            }
+        }
         let tls = rustls::ClientConfig::builder_with_provider(tls::provider())
             .with_safe_default_protocol_versions()?
             .with_root_certificates(roots)
@@ -330,6 +335,7 @@ mod tests {
             url: "tcp://localhost".into(),
             keep_alive_secs: 45,
             ca_file: None,
+            ca_pem: None,
         };
         let room = Room::new(&cfg).unwrap();
         let (client, mut eventloop) = AsyncClient::new(options(&cfg, "test".into()).unwrap(), 1);
@@ -399,6 +405,7 @@ mod tests {
             room: "test".into(),
             room_key: config::encode(&[1; 32]),
             ca_file: None,
+            ca_pem: None,
             keep_alive_secs: 45,
         };
         assert_eq!(

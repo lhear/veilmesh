@@ -24,6 +24,8 @@ pub struct Signal {
     pub room: String,
     pub room_key: String,
     pub ca_file: Option<std::path::PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ca_pem: Option<String>,
     #[serde(default = "mqtt_interval")]
     pub keep_alive_secs: u16,
 }
@@ -133,6 +135,7 @@ impl Signal {
             room: encode(&random::<16>()?),
             room_key: encode(&random::<32>()?),
             ca_file: None,
+            ca_pem: None,
             keep_alive_secs: mqtt_interval(),
         })
     }

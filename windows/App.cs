@@ -39,9 +39,14 @@ namespace Veilmesh.Desktop
             bool background = args.Length == 1 && args[0] == "--startup";
             try {
                 if (!background && args.Length != 0) {
-                    int parent;
-                    if (args.Length == 3 && args[0] == "--worker" && Int32.TryParse(args[2], out parent))
-                        return Session.Worker(args[1], parent);
+                    if (args.Length == 1 && args[0] == "--service") {
+                        using (var service = new MeshService()) System.ServiceProcess.ServiceBase.Run(service);
+                        return 0;
+                    }
+                    if (args.Length == 2 && args[0] == "--install-service") {
+                        ServiceSetup.Install(new System.Security.Principal.SecurityIdentifier(args[1]));
+                        return 0;
+                    }
                     return 2;
                 }
                 bool first;
@@ -70,7 +75,8 @@ namespace Veilmesh.Desktop
             } catch (Exception e) {
                 if (args.Length == 0)
                     MessageBox.Show(e.GetBaseException().Message, "Veilmesh 启动失败", MessageBoxButton.OK, MessageBoxImage.Error);
-                return 1;
+                var native = e as Win32Exception;
+                return native == null ? 1 : native.NativeErrorCode;
             }
         }
     }

@@ -16,3 +16,15 @@ $installer = New-Object -ComObject WindowsInstaller.Installer
 $db = $installer.OpenDatabase((Resolve-Path $Msi).Path, 0)
 $template = $db.SummaryInformation(0).Property(7).Split(';')[0]
 if ($template -ne $Architecture) { throw "Unexpected MSI platform: $template" }
+
+# The registered service is installed on demand. MSI still owns its protected payload and shutdown.
+foreach ($query in @(
+    'SELECT * FROM `ServiceControl` WHERE `Name`=''Veilmesh'' AND `Event`=162 AND `Wait`=1',
+    'SELECT * FROM `DuplicateFile` WHERE `File_`=''DesktopExe'' AND `DestFolder`=''SERVICEDIR''',
+    'SELECT * FROM `DuplicateFile` WHERE `File_`=''CoreDll'' AND `DestFolder`=''SERVICEDIR'''
+)) {
+    $view = $db.OpenView($query)
+    $view.Execute()
+    if ($null -eq $view.Fetch()) { throw "Missing MSI service or desktop integration: $query" }
+    $view.Close()
+}
