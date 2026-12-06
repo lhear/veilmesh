@@ -1,6 +1,6 @@
 # veilmesh
 
-`veilmesh` 通过 IPv6 QUIC 直连不同主机的虚拟 IP。各节点在 MQTT 房间内自动交换底层 IPv6 地址、UDP 端口、虚拟 IP、Ed25519 公钥和 SNI，且仅在发现对端且地址唯一时添加主机路由。每条普通 TCP 连接使用一条独立的 QUIC 双向流。UDP 和 ICMP 使用同一条 QUIC 连接上的数据报。
+`veilmesh` 通过 IPv6 QUIC 直连不同主机的虚拟 IP。各节点在 MQTT 房间内自动交换底层 IPv6 地址、UDP 端口、虚拟 IP、ECDSA P-384 公钥和 SNI，且仅在发现对端且地址唯一时添加主机路由。每条普通 TCP 连接使用一条独立的 QUIC 双向流。UDP 和 ICMP 使用同一条 QUIC 连接上的数据报。
 
 ## 快速启动两个节点
 

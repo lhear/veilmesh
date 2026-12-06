@@ -45,7 +45,7 @@ namespace Veilmesh.Desktop
                 signal = new Signal { url = "tls://broker.emqx.io:8883", room = "mesh-" + NewKey(6),
                     room_key = NewKey(32), keep_alive_secs = 45 },
                 @interface = new Interface { address = "10.100.0.3/24", mtu = 1280, keepalive_secs = 15,
-                    linger_secs = 120, private_key = NewKey(32), sni = "" }
+                    linger_secs = 120, private_key = Native.Identity(), sni = "" }
             };
         }
     }
@@ -190,6 +190,10 @@ namespace Veilmesh.Desktop
                 return reply.value;
             } finally { veilmesh_windows_free(ptr); }
         }
+
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr veilmesh_windows_identity();
+        internal static string Identity() { return Unpack<string>(veilmesh_windows_identity()); }
 
         internal static Profile Parse(string toml) { return Unpack<Profile>(veilmesh_windows_config(Input(toml), false)); }
         internal static string Toml(Profile profile) {

@@ -336,7 +336,7 @@ mod tests {
         let (events, _updates) = mpsc::channel(1);
         let (connection, _connected) = watch::channel(false);
         let peer = Peer {
-            public_key: [2; 32],
+            public_key: Key::fixture(2),
             address: "10.0.0.2".parse().unwrap(),
             endpoint: None,
             sni: "peer.example".into(),
@@ -379,7 +379,7 @@ mod tests {
         cfg.room_key = config::encode(&[1; 32]);
         let room = Room::new(&cfg).unwrap();
         let msg = Message::Offline {
-            key: [2; 32],
+            key: Key::fixture(2),
             boot: 3,
         };
         let mut wire = room.seal("peer", &msg).unwrap();

@@ -49,7 +49,7 @@ namespace Veilmesh.Desktop
             FieldRow("UDP 端口（0 自动）", false, "listen_port", advanced: true);
             FieldRow("通告 IPv6", false, "advertise_ipv6", optional: true, advanced: true);
             FieldRow("信令 CA 文件", true, "ca_file", optional: true, advanced: true);
-            FieldRow("Ed25519 私钥", false, "private_key", secret: true, advanced: true);
+            FieldRow("ECDSA P-384 私钥", false, "private_key", secret: true, advanced: true);
         }
         private void FieldRow(string label, bool signal, string key, bool secret = false, bool optional = false, bool advanced = false)
         {
@@ -166,7 +166,7 @@ namespace Veilmesh.Desktop
                     } else if (field.Optional && value.Length == 0) typed = null;
                     field.Property.SetValue(field.Section(next), typed, null);
                 }
-                if (String.IsNullOrEmpty(next.@interface.private_key)) throw new InvalidDataException("请填写本机 Ed25519 私钥。");
+                if (String.IsNullOrEmpty(next.@interface.private_key)) throw new InvalidDataException("请填写本机 ECDSA P-384 私钥。");
                 if (!String.IsNullOrEmpty(next.signal.ca_file)) {
                     if (!Path.IsPathRooted(next.signal.ca_file)) throw new InvalidDataException("请选择信令 CA 文件的完整路径。");
                     if (!File.Exists(next.signal.ca_file)) throw new FileNotFoundException("所选信令 CA 文件不存在。");

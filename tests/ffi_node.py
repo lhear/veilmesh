@@ -1,6 +1,5 @@
 """Linux test host for the same TUN callback used by an Android VpnService."""
 import argparse
-import base64
 import ctypes as c
 import fcntl
 import os
@@ -16,10 +15,9 @@ parser.add_argument("-c", "--config", type=Path, required=True)
 args = parser.parse_args()
 raw = args.config.read_text()
 config = tomllib.loads(raw)["interface"]
-secret = base64.urlsafe_b64encode(os.urandom(32)).decode().rstrip("=")
 key_path = Path(str(args.config) + ".key")
 if not key_path.exists():
-    key_path.write_text(secret)
+    key_path.write_bytes(subprocess.check_output([os.environ["VM_TEST_BIN"], "keygen"]))
 raw = raw.replace('private_key = ""', f'private_key = "{key_path.read_text().strip()}"')
 library = c.CDLL(os.environ["VM_TEST_FFI"])
 factory_type = c.CFUNCTYPE(c.c_int32, c.c_size_t, c.c_char_p)

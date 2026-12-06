@@ -20,16 +20,59 @@ use std::{
     time::Duration,
 };
 
-pub type Key = [u8; 32];
+const ALPN: &[u8] = b"h3";
+// DER for id-ecPublicKey + secp384r1, followed by an uncompressed SEC1 point.
+const P384_SPKI: &[u8] = &[
+    0x30, 0x76, 0x30, 0x10, 0x06, 0x07, 0x2a, 0x86, 0x48, 0xce, 0x3d, 0x02, 0x01, 0x06, 0x05, 0x2b,
+    0x81, 0x04, 0x00, 0x22, 0x03, 0x62, 0x00, 0x04,
+];
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
+pub struct Key([u8; 49]);
+
+impl std::ops::Deref for Key {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl serde::Serialize for Key {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&crate::config::encode(self))
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Key {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let text = String::deserialize(deserializer)?;
+        let bytes: [u8; 49] = crate::config::decode(&text)
+            .ok()
+            .and_then(|v| v.try_into().ok())
+            .ok_or_else(|| D::Error::custom("invalid P-384 public key"))?;
+        if !matches!(bytes[0], 2 | 3) {
+            return Err(D::Error::custom("invalid SEC1 point"));
+        }
+        Ok(Self(bytes))
+    }
+}
+#[cfg(test)]
+impl Key {
+    pub fn fixture(id: u8) -> Self {
+        let mut bytes = [id; 49];
+        bytes[0] = 2;
+        Self(bytes)
+    }
+}
+
 pub type Trusted = Arc<RwLock<HashSet<Key>>>;
-const ED25519_SPKI: &[u8] = &[
-    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0,
-];
-const ED25519_PKCS8: &[u8] = &[
-    0x30, 0x2e, 0x02, 0x01, 0, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
-];
 fn public(der: &[u8]) -> Option<Key> {
-    der.strip_prefix(ED25519_SPKI)?.try_into().ok()
+    let xy: &[u8; 96] = der.strip_prefix(P384_SPKI)?.try_into().ok()?;
+    let mut compressed = [0; 49];
+    compressed[0] = 2 | (xy[95] & 1);
+    compressed[1..].copy_from_slice(&xy[..48]);
+    Some(Key(compressed))
 }
 pub fn peer_key(c: &quinn::Connection) -> Option<Key> {
     let chain = c
@@ -50,16 +93,12 @@ pub struct Identity {
 }
 impl Identity {
     pub fn new(cfg: &Interface) -> Result<Self> {
-        let seed = crate::config::key(&cfg.private_key)?;
-        let der = [ED25519_PKCS8, &seed].concat();
+        let der = crate::config::identity_der(&cfg.private_key)?;
         let signer = provider()
             .key_provider
             .load_private_key(PrivatePkcs8KeyDer::from(der).into())?;
-        let spki = signer
-            .public_key()
-            .context("missing Ed25519 SPKI")?
-            .to_vec();
-        let public = public(&spki).context("invalid Ed25519 SPKI")?;
+        let spki = signer.public_key().context("missing P-384 SPKI")?.to_vec();
+        let public = public(&spki).context("invalid P-384 SPKI")?;
         let cert = Arc::new(CertifiedKey::new(vec![CertificateDer::from(spki)], signer));
         let mut t = quinn::TransportConfig::default();
         t.congestion_controller_factory(Arc::new(quinn::congestion::BbrConfig::default()));
@@ -94,7 +133,7 @@ impl Identity {
             .with_client_cert_resolver(Arc::new(AlwaysResolvesClientRawPublicKeys::new(
                 self.cert.clone(),
             )));
-        tls.alpn_protocols = vec![crate::PROTOCOL.as_bytes().to_vec()];
+        tls.alpn_protocols = vec![ALPN.to_vec()];
         let mut cfg = quinn::ClientConfig::new(Arc::new(QuicClientConfig::try_from(tls)?));
         cfg.transport_config(self.transport.clone());
         Ok(cfg)
@@ -106,7 +145,7 @@ impl Identity {
             .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(
                 self.cert.clone(),
             )));
-        tls.alpn_protocols = vec![crate::PROTOCOL.as_bytes().to_vec()];
+        tls.alpn_protocols = vec![ALPN.to_vec()];
         tls.send_tls13_tickets = 0;
         let mut cfg = quinn::ServerConfig::with_crypto(Arc::new(QuicServerConfig::try_from(tls)?));
         cfg.transport_config(self.transport.clone());
@@ -115,16 +154,16 @@ impl Identity {
 }
 
 fn rejected() -> Error {
-    Error::General("unrecognized Ed25519 identity".into())
+    Error::General("unrecognized P-384 identity".into())
 }
 // Both directions verify CertificateVerify over the TLS transcript with the exact pinned SPKI.
-macro_rules! ed25519_signatures {
+macro_rules! p384_signatures {
     () => {
         fn requires_raw_public_keys(&self) -> bool {
             true
         }
         fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-            vec![SignatureScheme::ED25519]
+            vec![SignatureScheme::ECDSA_NISTP384_SHA384]
         }
         fn verify_tls12_signature(
             &self,
@@ -140,7 +179,7 @@ macro_rules! ed25519_signatures {
             spki: &CertificateDer<'_>,
             sig: &DigitallySignedStruct,
         ) -> Result<HandshakeSignatureValid, Error> {
-            if sig.scheme != SignatureScheme::ED25519 {
+            if sig.scheme != SignatureScheme::ECDSA_NISTP384_SHA384 {
                 return Err(rejected());
             }
             rustls::crypto::verify_tls13_signature_with_raw_key(
@@ -155,7 +194,7 @@ macro_rules! ed25519_signatures {
 #[derive(Debug)]
 struct ServerPin(Key);
 impl ServerCertVerifier for ServerPin {
-    ed25519_signatures!();
+    p384_signatures!();
     fn verify_server_cert(
         &self,
         cert: &CertificateDer<'_>,
@@ -172,7 +211,7 @@ impl ServerCertVerifier for ServerPin {
 #[derive(Debug)]
 struct ClientPins(Trusted);
 impl ClientCertVerifier for ClientPins {
-    ed25519_signatures!();
+    p384_signatures!();
     fn root_hint_subjects(&self) -> &[DistinguishedName] {
         &[]
     }
@@ -195,16 +234,28 @@ impl ClientCertVerifier for ClientPins {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{encode, Interface};
+    use crate::config::{new_identity, Interface};
     use std::net::Ipv6Addr;
-    fn node(seed: u8) -> Identity {
+    fn node() -> Identity {
         let mut cfg: Interface = toml::from_str("address = '10.1.2.3/24'").unwrap();
-        cfg.private_key = encode(&[seed; 32]);
+        cfg.private_key = new_identity().unwrap();
         Identity::new(&cfg).unwrap()
     }
+    #[test]
+    fn identity_rejects_another_curve_and_a_room_secret() {
+        use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+        let other = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_ASN1_SIGNING)
+            .unwrap()
+            .to_pkcs8v1()
+            .unwrap();
+        for bytes in [other.as_ref(), &[5; 32]] {
+            assert!(crate::config::identity_der(&crate::config::encode(bytes)).is_err());
+        }
+    }
+
     async fn connect(correct_server: bool, known_client: bool) -> (bool, bool) {
-        let client = node(1);
-        let server = node(2);
+        let client = node();
+        let server = node();
         let trust = Trusted::default();
         if known_client {
             trust.write().unwrap().insert(client.public);
@@ -237,6 +288,12 @@ mod tests {
         .unwrap();
         if let (Ok(out), Ok(incoming)) = (&out, &incoming) {
             for connection in [out, incoming] {
+                let handshake = connection
+                    .handshake_data()
+                    .unwrap()
+                    .downcast::<quinn::crypto::rustls::HandshakeData>()
+                    .unwrap();
+                assert_eq!(handshake.protocol.as_deref(), Some(ALPN));
                 assert!(connection
                     .congestion_state()
                     .into_any()

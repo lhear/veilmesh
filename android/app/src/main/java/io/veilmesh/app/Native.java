@@ -8,6 +8,8 @@ final class Native {
     System.loadLibrary("veilmesh_jni");
   }
 
+  static native byte[] identity();
+
   static native byte[] convert(byte[] text, boolean fromJson);
 
   static native long start(MeshService service, byte[] toml);

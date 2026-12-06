@@ -69,6 +69,26 @@ pub fn random<const N: usize>() -> Result<[u8; N]> {
 pub fn encode(key: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(key)
 }
+pub(crate) fn decode(text: &str) -> Result<Vec<u8>> {
+    Ok(URL_SAFE_NO_PAD.decode(text.trim())?)
+}
+
+pub fn new_identity() -> Result<String> {
+    use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P384_SHA384_ASN1_SIGNING};
+    let key = EcdsaKeyPair::generate(&ECDSA_P384_SHA384_ASN1_SIGNING)
+        .and_then(|pair| pair.to_pkcs8v1())
+        .map_err(|_| anyhow!("P-384 key generation failed"))?;
+    Ok(encode(key.as_ref()))
+}
+
+pub(crate) fn identity_der(text: &str) -> Result<Vec<u8>> {
+    use aws_lc_rs::signature::{EcdsaKeyPair, ECDSA_P384_SHA384_ASN1_SIGNING};
+    let der = decode(text)?;
+    EcdsaKeyPair::from_pkcs8(&ECDSA_P384_SHA384_ASN1_SIGNING, &der)
+        .map_err(|_| anyhow!("expected a base64url-encoded P-384 PKCS#8 private key"))?;
+    Ok(der)
+}
+
 pub fn key(s: &str) -> Result<[u8; 32]> {
     URL_SAFE_NO_PAD
         .decode(s.trim())
@@ -196,7 +216,7 @@ impl Config {
             "virtual address matches a transport address"
         );
         if !i.private_key.is_empty() {
-            key(&i.private_key).context("interface.private_key")?;
+            identity_der(&i.private_key).context("interface.private_key")?;
         }
         Ok(cfg)
     }
@@ -212,7 +232,7 @@ impl Config {
             let secret = match std::fs::read_to_string(file) {
                 Ok(existing) => existing,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    let generated = encode(&random::<32>()?);
+                    let generated = new_identity()?;
                     match write_new(file, generated.as_bytes()) {
                         Ok(()) => generated,
                         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
@@ -224,7 +244,7 @@ impl Config {
                 Err(e) => return Err(e.into()),
             };
             cfg.interface.private_key = secret.trim().to_owned();
-            key(&cfg.interface.private_key).context("invalid identity sidecar")?;
+            identity_der(&cfg.interface.private_key).context("invalid identity sidecar")?;
         }
         Ok(cfg)
     }

@@ -54,7 +54,7 @@ final class Profile {
           new JSONObject()
               .put("address", "10.100.0.2/24")
               .put("mtu", 1280)
-              .put("private_key", random(32))
+              .put("private_key", Native.value(Native.identity()))
               .put("sni", "")
               .put("keepalive_secs", 15)
               .put("linger_secs", 120)

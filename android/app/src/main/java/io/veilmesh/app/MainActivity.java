@@ -567,7 +567,7 @@ public final class MainActivity extends Activity {
     detailAddress.setText(peer == null ? ip() : peer.optString("address"));
     detailEndpoint = detailField(content, "IPv6 端点");
     detailSni = detailField(content, "SNI");
-    detailPublicKey = detailField(content, "Ed25519 公钥");
+    detailPublicKey = detailField(content, "ECDSA P-384 公钥");
     updateNodeDetails(MeshService.peers);
     nodeDialog =
         new AlertDialog.Builder(this)
@@ -729,7 +729,7 @@ public final class MainActivity extends Activity {
     field(advancedFields, "空闲释放（秒）", "interface", "linger_secs", false, true);
     field(advancedFields, "UDP 端口（0 自动）", "interface", "listen_port", false, true);
     field(advancedFields, "通告 IPv6（可选）", "interface", "advertise_ipv6", false, false);
-    field(advancedFields, "Ed25519 私钥", "interface", "private_key", true, false);
+    field(advancedFields, "ECDSA P-384 私钥", "interface", "private_key", true, false);
     showAdvanced(advanced, false);
     gap(body, 16);
     saveButton = button("保存配置", null, GREEN, WHITE, this::save);

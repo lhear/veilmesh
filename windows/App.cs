@@ -273,7 +273,7 @@ namespace Veilmesh.Desktop
             string ip = profile.@interface.address;
             if (snapshot == null) return "虚拟地址   " + ip;
             return "虚拟地址   " + ip + "\nIPv6 端点   " + (snapshot.endpoint ?? "等待可用 IPv6")
-                + "\nSNI   " + snapshot.sni + "\nEd25519 公钥   " + snapshot.key;
+                + "\nSNI   " + snapshot.sni + "\nECDSA P-384 公钥   " + snapshot.key;
         }
 
         private void Refresh()
@@ -327,7 +327,7 @@ namespace Veilmesh.Desktop
                 var stack = new StackPanel();
                 string route = peer.route == "ready" ? "主机路由已建立" : peer.route == "conflict" ? "虚拟地址冲突" : "等待安装路由";
                 stack.Children.Add(new TextBlock { Text = peer.address + "   ·   " + route, FontSize = 16, FontWeight = FontWeights.SemiBold });
-                string details = "IPv6 端点   " + peer.endpoint + "\nSNI   " + peer.sni + "\nEd25519 公钥   " + peer.key;
+                string details = "IPv6 端点   " + peer.endpoint + "\nSNI   " + peer.sni + "\nECDSA P-384 公钥   " + peer.key;
                 stack.Children.Add(new TextBlock { Text = details, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0,6,0,8) });
                 var copy = new Button { Content = "复制地址", HorizontalAlignment = HorizontalAlignment.Left };
                 string address = peer.address;

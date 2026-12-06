@@ -18,6 +18,7 @@ cleanup() {
 trap cleanup EXIT
 runner=("$bin")
 if [[ -n ${VM_TEST_FFI:-} ]]; then
+    export VM_TEST_BIN="$bin"
     export VM_TEST_FFI=$(realpath "$VM_TEST_FFI")
     runner=(python3 "$(realpath "$(dirname "$0")/ffi_node.py")")
 fi

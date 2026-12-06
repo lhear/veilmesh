@@ -12,7 +12,7 @@ typedef struct veilmesh_handle veilmesh_handle;
  * The library closes every accepted fd. The string is valid only inside the call.
  * Keep context and callback valid until stop returns. Never call stop inside the callback. */
 typedef int32_t (*veilmesh_tun_factory)(uintptr_t context, const char *peers);
-/* UTF-8 TOML, explicit Ed25519 seed. NULL factory selects native desktop TUN management.
+/* UTF-8 TOML, explicit base64url P-384 PKCS#8 key. NULL factory selects native desktop TUN management.
  * Returns NULL on local startup failure. Broker connectivity is asynchronous.
  * error may be NULL; otherwise supply its writable capacity (includes NUL). */
 veilmesh_handle *veilmesh_start(const char *config, veilmesh_tun_factory factory,

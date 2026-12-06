@@ -33,8 +33,12 @@ enum Command {
         #[arg(long)]
         run: bool,
     },
-    /// Generate a base64url-encoded 32-byte secret
-    Keygen,
+    /// Generate a P-384 node private key
+    Keygen {
+        /// Generate a 256-bit room key instead
+        #[arg(long)]
+        room: bool,
+    },
     /// Validate TOML settings
     Check,
 }
@@ -48,7 +52,8 @@ fn main() -> Result<()> {
         .init();
     let args = Cli::parse();
     match args.command.unwrap_or(Command::Run) {
-        Command::Keygen => println!("{}", config::encode(&config::random::<32>()?)),
+        Command::Keygen { room: false } => println!("{}", config::new_identity()?),
+        Command::Keygen { room: true } => println!("{}", config::encode(&config::random::<32>()?)),
         Command::Init {
             address,
             url,

@@ -15,6 +15,11 @@ fn response(f: impl FnOnce() -> anyhow::Result<Value>) -> *mut c_char {
     CString::new(message.to_string()).unwrap().into_raw()
 }
 
+#[cfg_attr(target_os = "android", export_name = "veilmesh_android_identity")]
+#[cfg_attr(windows, export_name = "veilmesh_windows_identity")]
+pub extern "C" fn profile_identity() -> *mut c_char {
+    response(|| Ok(json!(config::new_identity()?)))
+}
 #[cfg_attr(target_os = "android", export_name = "veilmesh_android_config")]
 #[cfg_attr(windows, export_name = "veilmesh_windows_config")]
 pub unsafe extern "C" fn profile_config(raw: *const c_char, from_json: bool) -> *mut c_char {

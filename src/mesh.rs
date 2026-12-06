@@ -179,7 +179,7 @@ impl Mesh {
             "virtual address matches local transport address"
         );
         let sni = if i.sni.is_empty() {
-            let prefix = u64::from_be_bytes(identity.public[..8].try_into()?);
+            let prefix = u64::from_be_bytes(identity.public[1..9].try_into()?);
             format!("vm-{prefix:016x}.invalid")
         } else {
             rustls::pki_types::DnsName::try_from(i.sni.as_str())?
@@ -745,7 +745,7 @@ mod tests {
 
     fn peer(id: u8, address: &str, endpoint: &str) -> Peer {
         Peer {
-            public_key: [id; 32],
+            public_key: Key::fixture(id),
             address: address.parse().unwrap(),
             endpoint: Some(SocketAddrV6::new(endpoint.parse().unwrap(), 3333, 0, 0)),
             sni: "node.example".into(),

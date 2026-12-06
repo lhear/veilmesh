@@ -4,6 +4,7 @@
 #include <string.h>
 #include "veilmesh.h"
 
+extern char *veilmesh_android_identity(void);
 extern char *veilmesh_android_config(const char *, bool);
 extern char *veilmesh_android_status(const veilmesh_handle *);
 extern void veilmesh_android_free(char *);
@@ -43,6 +44,9 @@ static jbyteArray reply(JNIEnv *env, char *text) {
     return out;
 }
 #define API(name) Java_io_veilmesh_app_Native_##name
+JNIEXPORT jbyteArray JNICALL API(identity)(JNIEnv *env, jclass cls) {
+    return reply(env, veilmesh_android_identity());
+}
 JNIEXPORT jbyteArray JNICALL API(convert)(JNIEnv *env,jclass cls,jbyteArray bytes,jboolean json) {
     char *raw=read_bytes(env,bytes);
     if(!raw) return NULL;
