@@ -199,6 +199,28 @@ if ip route get "$dst" 2>/dev/null | grep -Eq 'dev tun[0-9]'; then exit 1; fi
 start_b
 wait_route
 ping -c 1 -w 8 "$dst"
+# Keep the same TCP stream open while the broker loses its retained database.
+ip netns exec nodeb python3 - "$dst" <<'ECHO' &
+import socket, sys
+from pathlib import Path
+host = sys.argv[1]
+with socket.create_server((host, 9012), family=socket.AF_INET6 if ":" in host else socket.AF_INET) as s:
+    Path("broker-echo-ready").touch()
+    conn, _ = s.accept()
+    with conn, conn.makefile("rb") as requests:
+        for _ in range(2):
+            conn.sendall(requests.readline())
+ECHO
+echo_pid=$!
+for ((i=0; i<50; i++)); do [[ ! -e broker-echo-ready ]] || break; sleep .1; done
+exec 8<>"/dev/tcp/$dst/9012"
+check_echo() {
+    echo "$1" >&8
+    IFS= read -r -t 10 reply <&8
+    [[ $reply == "$1" ]]
+}
+check_echo before-restart
+sessions=$(grep -c "QUIC session established" a.log)
 kill -9 "$broker"
 wait "$broker" || true
 ping -c 1 -w 5 "$dst"
@@ -210,6 +232,10 @@ done
 [[ $(grep -c 'MQTT room subscribed' a.log) -ge 2 ]]
 wait_route
 ping -c 2 -w 10 "$dst"
+check_echo after-restart
+exec 8>&-
+wait "$echo_pid"
+[[ $(grep -c "QUIC session established" a.log) == "$sessions" ]]
 kill "$apid" "$bpid"
 wait "$apid" "$bpid"
 if ip link show type tun | grep -q 'tun[0-9]'; then exit 1; fi

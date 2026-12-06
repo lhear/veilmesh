@@ -140,6 +140,8 @@ pub struct Mesh {
     tcp: tcp::Streams,
     cfg: Config,
     broker_ips: HashSet<IpAddr>,
+    awaiting_records: HashSet<Key>,
+    directory_deadline: Option<Instant>,
     identity: Identity,
     trusted: Trusted,
     endpoint: Endpoint,
@@ -206,6 +208,8 @@ impl Mesh {
             tcp: tcp::Streams::new(local.address, local.mtu),
             cfg,
             broker_ips: broker_ip.into_iter().collect(),
+            awaiting_records: HashSet::new(),
+            directory_deadline: None,
             identity,
             trusted,
             endpoint,
@@ -248,9 +252,10 @@ impl Mesh {
         maintenance.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         while !*stop.borrow() {
             let deadline = self.tcp.deadline();
+            let ready = self.directory_deadline.is_none();
             tokio::select! {
                 _ = stop.changed() => break,
-                n = self.device.tun.recv(&mut buf) => {
+                n = self.device.tun.recv(&mut buf), if ready => {
                     let n = match n {
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                         n => n.context("read TUN")?,
@@ -259,7 +264,7 @@ impl Mesh {
                     self.outbound(&buf[..n]);
                 }
                 update = self.bus.updates.recv() => self.update(update.context("signal worker stopped")?)?,
-                event = self.tcp.events.recv() => {
+                event = self.tcp.events.recv(), if ready => {
                     let event = event.context("TCP worker stopped")?;
                     let key = event.peer();
                     if let (Some(peer), Some(link)) = (self.peers.get(&key), self.links.get_mut(&key)) {
@@ -269,9 +274,10 @@ impl Mesh {
                         }
                     }
                 }
-                _ = tcp::Streams::timer(deadline) => self.tcp.timers(&self.device.tun),
-                packet = self.recv.recv() => self.inbound(packet.context("data worker stopped")?)?,
-                incoming = self.endpoint.accept() => {
+                _ = tcp::Streams::timer(self.directory_deadline), if !ready => self.finish_directory()?,
+                _ = tcp::Streams::timer(deadline), if ready => self.tcp.timers(&self.device.tun),
+                packet = self.recv.recv(), if ready => self.inbound(packet.context("data worker stopped")?)?,
+                incoming = self.endpoint.accept(), if ready => {
                     let incoming = incoming.context("QUIC endpoint stopped")?;
                     if self.hands.len() >= 64 {
                         incoming.refuse();
@@ -281,7 +287,7 @@ impl Mesh {
                         self.hands.spawn(async move { (None, handshake(incoming).await) });
                     }
                 }
-                Some(result) = self.hands.join_next_with_id(), if !self.hands.is_empty() => {
+                Some(result) = self.hands.join_next_with_id(), if ready && !self.hands.is_empty() => {
                     match result {
                         Ok((id, (expected, outcome))) => self.connected(id, expected, outcome),
                         Err(error) if error.is_cancelled() => (),
@@ -294,7 +300,7 @@ impl Mesh {
                     self.check_path(true)?;
                     self.bus.reconnect.notify_one();
                 }
-                _ = maintenance.tick(), if !self.pending.is_empty() || !self.links.is_empty() || self.route_retry.is_some() || !self.held_routes.is_empty() || deadline.is_some() => self.maintain(),
+                _ = maintenance.tick(), if ready && (!self.pending.is_empty() || !self.links.is_empty() || self.route_retry.is_some() || !self.held_routes.is_empty() || deadline.is_some()) => self.maintain(),
             }
         }
         self.endpoint.close(0u8.into(), b"shutdown");
@@ -348,18 +354,19 @@ impl Mesh {
                 return Ok(());
             }
             Update::Snapshot => {
-                self.peers.clear();
-                self.links.clear();
-                self.tcp.detach_all();
-                self.pending.clear();
-                self.pending_packets = 0;
+                // MQTT has no end-of-retained-records marker. Keep the authenticated
+                // transports, but pause forwarding until the old directory is reconciled.
+                self.awaiting_records = self.peers.keys().copied().collect();
+                if !self.awaiting_records.is_empty() {
+                    self.directory_deadline
+                        .get_or_insert(Instant::now() + Duration::from_secs(5));
+                }
+                return Ok(());
             }
             Update::Online(p) => {
+                self.awaiting_records.remove(&p.public_key);
                 if self.peers.get(&p.public_key) == Some(&p) {
-                    return Ok(());
-                }
-                if self.peers.len() >= MAX_PEERS && !self.peers.contains_key(&p.public_key) {
-                    return Ok(());
+                    return self.finish_if_confirmed();
                 }
                 let was_connected = self.links.remove(&p.public_key).is_some();
                 self.tcp.detach(p.public_key);
@@ -391,6 +398,15 @@ impl Mesh {
                             && IpAddr::V6(*a.ip()) != self.local.address
                     })
                 {
+                    if self.peers.len() >= MAX_PEERS && !self.peers.contains_key(&p.public_key) {
+                        // A full old snapshot must leave space for freshly confirmed peers.
+                        let Some(stale) = self.awaiting_records.iter().next().copied() else {
+                            return Ok(());
+                        };
+                        self.awaiting_records.remove(&stale);
+                        self.peers.remove(&stale);
+                        self.tcp.detach(stale);
+                    }
                     // A broker may have evicted our retained advertisement. Reply once
                     // to a new peer/boot so late joiners can authenticate our handshake.
                     let new_boot = self
@@ -417,13 +433,15 @@ impl Mesh {
                 if !self.peers.get(&key).is_some_and(|p| p.boot == boot) {
                     return Ok(());
                 }
+                self.tcp.detach(key);
                 self.peers.remove(&key);
+                self.awaiting_records.remove(&key);
             }
             Update::Wake(key, boot) => {
-                if self
-                    .peers
-                    .get(&key)
-                    .is_some_and(|p| p.boot == boot && self.routes.get(&p.address) == Some(&key))
+                if self.directory_deadline.is_none()
+                    && self.peers.get(&key).is_some_and(|p| {
+                        p.boot == boot && self.routes.get(&p.address) == Some(&key)
+                    })
                     && !self.links.contains_key(&key)
                 {
                     self.pending.entry(key).or_default();
@@ -432,6 +450,23 @@ impl Mesh {
                 return Ok(());
             }
         }
+        if self.directory_deadline.is_some() {
+            return self.finish_if_confirmed();
+        }
+        self.refresh_routes()
+    }
+    fn finish_if_confirmed(&mut self) -> Result<()> {
+        if self.directory_deadline.is_some() && self.awaiting_records.is_empty() {
+            self.finish_directory()?;
+        }
+        Ok(())
+    }
+    fn finish_directory(&mut self) -> Result<()> {
+        for key in self.awaiting_records.drain() {
+            self.peers.remove(&key);
+            self.tcp.detach(key);
+        }
+        self.directory_deadline = None;
         self.refresh_routes()
     }
     fn refresh_routes(&mut self) -> Result<()> {
