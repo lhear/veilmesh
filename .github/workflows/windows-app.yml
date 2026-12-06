@@ -37,6 +37,8 @@ jobs:
           $wix = "$env:RUNNER_TEMP/wix5/wix.exe"
           & $wix extension add -g WixToolset.UI.wixext/5.0.2
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $wix extension add -g WixToolset.Util.wixext/5.0.2
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./windows/build-msi.ps1 -Architecture $env:ARCH -PayloadDirectory payload -Wix $wix
           ./ci/check-windows-package.ps1 -Architecture $env:ARCH -PayloadDirectory payload -Msi "dist/veilmesh-windows-desktop-$env:ARCH.msi"
       - uses: actions/upload-artifact@v6

@@ -14,7 +14,7 @@ Veilmesh 虚拟网卡只承载通往组网节点的流量。Windows 可能将该
 - 若上次已手动点击「断开连接」，下次登录仅启动托盘而不自动重连；
 - 首次使用时，默认按断开状态处理。
 
-安装或升级 MSI 时，安装程序会停止运行中的服务。卸载 MSI 会移除系统服务，并清理当前用户的安装版自启动快捷方式，但会保留当前用户的加密配置。
+安装或升级 MSI 时，安装程序会关闭桌面端并停止运行中的服务。卸载 MSI 会移除系统服务，并清理当前用户的安装版自启动快捷方式，但会保留当前用户的加密配置。
 
 本地配置通过 Windows DPAPI 按当前用户加密，保存在 `%LOCALAPPDATA%\Veilmesh\profile.dat`。导出房间文件时保留房间密钥与信令配置，同时剔除节点私钥、SNI、固定端点与本机 CA 文件路径；导入房间文件时沿用本机节点身份，若原虚拟地址处于同一网段则优先保留。
 
@@ -35,11 +35,12 @@ rustup target add aarch64-pc-windows-msvc
 
 生成的文件位于 `dist\windows-desktop-arm64\`，其中已包含运行客户端所需的 .NET 运行时。
 
-如需打包 MSI 安装程序，请先安装 WiX `5.0.2` 及同版本 UI 扩展：
+如需打包 MSI 安装程序，请先安装 WiX `5.0.2` 及同版本的 UI 和 Util 扩展：
 
 ```powershell
 dotnet tool install --global wix --version 5.0.2
 wix extension add -g WixToolset.UI.wixext/5.0.2
+wix extension add -g WixToolset.Util.wixext/5.0.2
 .\windows\build-msi.ps1
 # 如已构建 arm64 客户端，可执行：
 .\windows\build-msi.ps1 -Architecture arm64

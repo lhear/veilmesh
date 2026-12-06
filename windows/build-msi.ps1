@@ -1,6 +1,7 @@
 param([string]$PayloadDirectory, [string]$OutputFile,
       [ValidateSet('x64','arm64')][string]$Architecture = 'x64',
-      [string]$Wix = 'wix', [string]$UIExtension = 'WixToolset.UI.wixext')
+      [string]$Wix = 'wix', [string]$UIExtension = 'WixToolset.UI.wixext',
+      [string]$UtilExtension = 'WixToolset.Util.wixext')
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 if (!$PayloadDirectory) {
@@ -16,7 +17,7 @@ try {
     $license = [IO.File]::ReadAllText("$payload\LICENSE").Replace('\','\\').Replace('{','\{').Replace('}','\}')
     $license = $license -replace '\r?\n', '\par '
     [IO.File]::WriteAllText("$tempDir\license.rtf", '{\rtf1\ansi ' + $license + '}', [Text.Encoding]::ASCII)
-    & $Wix build "$PSScriptRoot\Installer.wxs" -arch $Architecture -culture zh-CN -ext $UIExtension `
+    & $Wix build "$PSScriptRoot\Installer.wxs" -arch $Architecture -culture zh-CN -ext $UIExtension -ext $UtilExtension `
         -d "Payload=$payload" -d "Version=$($version.ToString(3))" -d "Icon=$PSScriptRoot\veilmesh.ico" `
         -d "InstallerBackground=$PSScriptRoot\installer-background.png" -d "LicenseRtf=$tempDir\license.rtf" `
         -intermediateFolder $tempDir -pdbtype none -o $OutputFile

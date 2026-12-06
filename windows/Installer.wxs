@@ -1,4 +1,4 @@
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util" xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
   <Package Name="Veilmesh Desktop" Manufacturer="Veilmesh" Version="$(var.Version)"
            UpgradeCode="7545AC34-00CA-4BEB-BDE1-A78684B5E80A" Scope="perMachine" Language="2052" Codepage="936">
     <SummaryInformation Description="Veilmesh Windows 桌面端" />
@@ -6,7 +6,18 @@
       <RegistrySearch Id="ReadWindowsMajor" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentMajorVersionNumber" Type="raw" Bitness="always64"/>
     </Property>
     <Launch Condition="Installed OR (VersionNT64 AND WINDOWS_MAJOR = &quot;#10&quot;)" Message="Veilmesh 需要 Windows 10 或 Windows 11 的 64 位系统。" />
-    <MajorUpgrade Schedule="afterInstallExecute" DowngradeErrorMessage="本机已安装较新版本的 Veilmesh。" />
+    <MajorUpgrade Schedule="afterInstallExecute" AllowSameVersionUpgrades="yes" DowngradeErrorMessage="本机已安装较新版本的 Veilmesh。" />
+    <!-- Close the caller's desktop before MSI checks for files in use. taskkill also
+         returns a nonzero code when there is no running instance. -->
+    <SetProperty Id="WixQuietExecCmdLine" Before="StopDesktopBeforeValidation" Sequence="execute"
+                 Value="&quot;[System64Folder]taskkill.exe&quot; /F /IM Veilmesh.Desktop.exe"/>
+    <CustomAction Id="StopDesktopBeforeValidation" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)"
+                  DllEntry="WixQuietExec" Execute="immediate" Return="ignore"/>
+    <InstallExecuteSequence>
+      <Custom Action="StopDesktopBeforeValidation" Before="InstallValidate"/>
+    </InstallExecuteSequence>
+    <!-- Catch remaining instances with installer privileges without sending window messages. -->
+    <util:CloseApplication Id="CloseDesktop" Target="Veilmesh.Desktop.exe" RebootPrompt="no" TerminateProcess="0"/>
     <MediaTemplate EmbedCab="yes"/>
     <Icon Id="AppIcon" SourceFile="$(var.Icon)"/>
     <Property Id="ARPPRODUCTICON" Value="AppIcon"/>

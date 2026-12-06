@@ -34,9 +34,21 @@ if ($null -eq $cleanup -or ($cleanup.StringData(1) -split '\|')[-1] -ne 'Veilmes
 }
 $view.Close()
 
+# File-in-use detection must run after the desktop has been told to terminate.
+$view = $db.OpenView('SELECT `Action`, `Sequence` FROM `InstallExecuteSequence`')
+$view.Execute()
+$sequence = @{}
+while ($null -ne ($row = $view.Fetch())) { $sequence[$row.StringData(1)] = $row.IntegerData(2) }
+$view.Close()
+if (!$sequence.ContainsKey('StopDesktopBeforeValidation') -or
+    $sequence['StopDesktopBeforeValidation'] -ge $sequence['InstallValidate']) {
+    throw 'The desktop must close before Windows Installer checks for files in use'
+}
+
 # The registered service is installed on demand. MSI still owns its protected payload and shutdown.
 foreach ($query in @(
     'SELECT * FROM `ServiceControl` WHERE `Name`=''Veilmesh'' AND `Event`=162 AND `Wait`=1',
+    'SELECT * FROM `Wix4CloseApplication` WHERE `Target`=''Veilmesh.Desktop.exe'' AND `Attributes`=32 AND `TerminateExitCode`=0',
     'SELECT * FROM `DuplicateFile` WHERE `File_`=''DesktopExe'' AND `DestFolder`=''SERVICEDIR''',
     'SELECT * FROM `DuplicateFile` WHERE `File_`=''CoreDll'' AND `DestFolder`=''SERVICEDIR'''
 )) {
