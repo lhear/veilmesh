@@ -3,7 +3,7 @@ use clap::{Parser, Subcommand};
 use std::path::{Path, PathBuf};
 use tokio::sync::watch;
 use veilmesh::{
-    config::{self, Config, Interface, Signal},
+    config::{self, Config, Interface, Room, Signal},
     device::Platform,
     mesh::Mesh,
 };
@@ -20,19 +20,22 @@ struct Cli {
 enum Command {
     /// Start the mesh (default)
     Run,
-    /// Create a fresh room configuration, or join using another node's config
+    /// Create a fresh room configuration, or join an exported room
     Init {
-        #[arg(long, default_value = "10.100.0.2/24")]
-        address: ipnet::IpNet,
+        /// Virtual IP with the room prefix (defaults to 10.100.0.2/24 for new rooms)
+        #[arg(long)]
+        address: Option<ipnet::IpNet>,
         #[arg(long, conflicts_with = "join")]
         url: Option<String>,
-        /// Copy only the signal settings from this file
+        /// Join the room described by this file
         #[arg(long)]
         join: Option<PathBuf>,
         /// Start immediately after creating the file
         #[arg(long)]
         run: bool,
     },
+    /// Export the room for another node
+    ExportRoom { output: PathBuf },
     /// Generate a P-384 node private key
     Keygen {
         /// Generate a 256-bit room key instead
@@ -60,14 +63,14 @@ fn main() -> Result<()> {
             join,
             run,
         } => {
-            let signal = if let Some(source) = join {
-                Config::parse(&std::fs::read_to_string(source)?)?.signal
+            let interface = Interface::new(address.unwrap_or(config::DEFAULT_ADDRESS));
+            let cfg = if let Some(source) = join {
+                Room::parse(&std::fs::read_to_string(source)?)?.join(interface, address)?
             } else {
-                Signal::new_room(url)?
-            };
-            let cfg = Config {
-                signal,
-                interface: Interface::new(address),
+                Config {
+                    signal: Signal::new_room(url)?,
+                    interface,
+                }
             };
             let data = toml::to_string_pretty(&cfg)?;
             Config::parse(&data)?;
@@ -76,6 +79,11 @@ fn main() -> Result<()> {
             if run {
                 return run_mesh(&args.config);
             }
+        }
+        Command::ExportRoom { output } => {
+            let cfg = Config::parse(&std::fs::read_to_string(&args.config)?)?;
+            config::write_new(&output, Room::export(&cfg)?.as_bytes())?;
+            println!("Created {}", output.display());
         }
         Command::Check => {
             Config::parse(&std::fs::read_to_string(args.config)?)?;

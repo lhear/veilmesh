@@ -94,7 +94,8 @@ a_ip=${VM_TEST_A:-10.100.0.2/24}
 b_ip=${VM_TEST_B:-10.100.0.3/24}
 "$bin" -c a.toml init --address "$a_ip" --url "$url"
 if [[ $mode != tcp ]]; then sed -i "/^\[signal\]/a ca_file = \"$work/ca.crt\"" a.toml; fi
-"$bin" -c b.toml init --address "$b_ip" --join a.toml
+"$bin" -c a.toml export-room room.toml
+"$bin" -c b.toml init --address "$b_ip" --join room.toml
 sed -i 's/^sni = ""$/sni = "Node-A.Example."/' a.toml
 sed -i 's/^sni = ""$/sni = "Node-B.Example."/' b.toml
 if [[ $mode != tcp ]]; then

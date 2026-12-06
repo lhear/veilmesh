@@ -35,6 +35,7 @@ namespace Veilmesh.Desktop
 
         private readonly List<Field> fields = new List<Field>();
         private bool loading;
+        private string editorCaPem;
         private void BuildEditor()
         {
             FieldRow("房间名称", true, "room");
@@ -110,6 +111,7 @@ namespace Veilmesh.Desktop
         {
             loading = true;
             try {
+                editorCaPem = source.signal.ca_pem;
                 foreach (var field in fields) {
                     string text = field.Saved(source);
                     if (field.Secret == null) field.Input.Text = text;
@@ -128,6 +130,7 @@ namespace Veilmesh.Desktop
 
         private bool Changed()
         {
+            if (editorCaPem != profile.signal.ca_pem) return true;
             foreach (var field in fields)
                 if (field.Normal(field.Raw) != field.Saved(profile)) return true;
             return false;
@@ -150,7 +153,7 @@ namespace Veilmesh.Desktop
         {
             if (busy != null || session != null || !Changed()) return;
             try {
-                var next = new Profile { signal = new Signal(), @interface = new Interface() };
+                var next = new Profile { signal = new Signal { ca_pem = editorCaPem }, @interface = new Interface() };
                 foreach (var field in fields) {
                     string value = field.Raw;
                     object typed = value;
@@ -182,7 +185,7 @@ namespace Veilmesh.Desktop
 
         private void Import()
         {
-            var dialog = new OpenFileDialog { Title = "导入 Veilmesh 配置", Filter = "Veilmesh 配置|*.toml|所有文件|*.*" };
+            var dialog = new OpenFileDialog { Title = "导入房间文件", Filter = "Veilmesh 房间文件|*.toml|所有文件|*.*" };
             if (dialog.ShowDialog(window) != true) return;
             try {
                 var imported = Profiles.Import(dialog.FileName, profile);
@@ -197,7 +200,7 @@ namespace Veilmesh.Desktop
         {
             if (Changed()) return;
             var dialog = new SaveFileDialog { Title = "导出房间文件", FileName = "veilmesh-room.toml",
-                Filter = "Veilmesh 配置|*.toml", DefaultExt = ".toml", AddExtension = true };
+                Filter = "Veilmesh 房间文件|*.toml", DefaultExt = ".toml", AddExtension = true };
             if (dialog.ShowDialog(window) != true) return;
             try {
                 Profiles.Export(dialog.FileName, profile);

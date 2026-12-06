@@ -684,7 +684,7 @@ public final class MainActivity extends Activity {
     body.addView(notice);
     LinearLayout file = row();
     body.addView(file);
-    importButton = button("导入配置", "file", MINT, GREEN, this::openFile);
+    importButton = button("导入房间", "file", MINT, GREEN, this::openFile);
     file.addView(importButton, new LinearLayout.LayoutParams(0, d(46), 1));
     file.addView(new View(this), d(8), 1);
     file.addView(
@@ -900,17 +900,12 @@ public final class MainActivity extends Activity {
     Uri uri = data.getData();
     try {
       if (req == EXPORT) {
-        JSONObject export = new JSONObject(Profile.load(this).toString());
-        export
-            .getJSONObject("interface")
-            .put("private_key", "")
-            .put("sni", "")
-            .remove("advertise_ipv6");
+        String room = Native.exportRoom(Profile.load(this));
         try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
           if (out == null) throw new IOException("无法写入");
-          out.write(Native.toml(export).getBytes(StandardCharsets.UTF_8));
+          out.write(room.getBytes(StandardCharsets.UTF_8));
         }
-        toast("房间文件已导出，不含本机私钥");
+        toast("房间文件已导出");
       } else if (req == IMPORT) {
         ByteArrayOutputStream text = new ByteArrayOutputStream();
         try (InputStream in = getContentResolver().openInputStream(uri)) {
@@ -922,14 +917,7 @@ public final class MainActivity extends Activity {
             text.write(buf, 0, n);
           }
         }
-        JSONObject imported = Native.parse(text.toString("UTF-8"));
-        if (imported.getJSONObject("interface").optString("private_key").isEmpty())
-          imported
-              .getJSONObject("interface")
-              .put(
-                  "private_key",
-                  Profile.load(this).getJSONObject("interface").getString("private_key"));
-        draft.replace(imported);
+        draft.replace(Native.importRoom(Profile.load(this), text.toByteArray()));
         hideKeyboard();
         scrollPositions[2] = 0;
         renderPage(0);

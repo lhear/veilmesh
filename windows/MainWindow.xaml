@@ -93,7 +93,7 @@
        <CheckBox Name="LoginStartupOption" Content="开机自启动" VerticalContentAlignment="Center" FontWeight="SemiBold" Padding="5,2"/>
        <TextBlock Text="登录 Windows 后启动到通知区域。上次连接开关为开启时，会自动连接。" Style="{StaticResource Caption}" Margin="23,4,0,0" TextWrapping="Wrap"/>
       </StackPanel></Border>
-      <WrapPanel Margin="0,0,0,12"><Button Name="Import" Content="导入配置" Margin="0,0,8,4"/><Button Name="Export" Content="导出房间" Margin="0,0,0,4"/></WrapPanel>
+      <WrapPanel Margin="0,0,0,12"><Button Name="Import" Content="导入房间" Margin="0,0,8,4"/><Button Name="Export" Content="导出房间" Margin="0,0,0,4"/></WrapPanel>
       <Border Style="{StaticResource Card}"><StackPanel Name="BasicFields"><TextBlock Text="房间与接口" FontSize="17" FontWeight="SemiBold"/></StackPanel></Border>
       <Border Style="{StaticResource Card}" Margin="0,12,0,0"><Expander Name="Advanced" Header="高级选项" HorizontalContentAlignment="Stretch" FontWeight="SemiBold"><StackPanel Name="AdvancedFields" TextElement.FontWeight="Normal"/></Expander></Border>
      </StackPanel></ScrollViewer>

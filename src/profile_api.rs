@@ -1,6 +1,6 @@
 // UTF-8 JSON envelopes for the native client interfaces. Configuration is parsed by the desktop parser.
 use crate::{
-    config::{self, Config},
+    config::{self, Config, Room},
     ffi::Handle,
 };
 use serde_json::{json, Value};
@@ -28,11 +28,25 @@ pub unsafe extern "C" fn profile_config(raw: *const c_char, from_json: bool) -> 
         let text = unsafe { CStr::from_ptr(raw) }.to_str()?;
         if from_json {
             let cfg: Config = serde_json::from_str(text)?;
-            let toml = toml::to_string_pretty(&cfg)?;
-            Config::parse(&toml)?;
-            Ok(json!(toml))
+            cfg.validate()?;
+            Ok(json!(toml::to_string_pretty(&cfg)?))
         } else {
             Ok(serde_json::to_value(Config::parse(text)?)?)
+        }
+    })
+}
+// A null room exports the saved profile. Import returns the merged profile as JSON.
+#[cfg_attr(target_os = "android", export_name = "veilmesh_android_room")]
+#[cfg_attr(windows, export_name = "veilmesh_windows_room")]
+pub unsafe extern "C" fn profile_room(local: *const c_char, room: *const c_char) -> *mut c_char {
+    response(|| {
+        anyhow::ensure!(!local.is_null(), "missing local profile");
+        let local: Config = serde_json::from_slice(unsafe { CStr::from_ptr(local) }.to_bytes())?;
+        if room.is_null() {
+            Ok(json!(Room::export(&local)?))
+        } else {
+            let room = Room::parse(unsafe { CStr::from_ptr(room) }.to_str()?)?;
+            Ok(serde_json::to_value(room.join(local.interface, None)?)?)
         }
     })
 }

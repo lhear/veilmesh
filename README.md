@@ -10,13 +10,19 @@
 sudo ./veilmesh init --address 10.100.0.2/24 --run
 ```
 
-默认连接 `tls://broker.emqx.io:8883`，随机生成房间名和密钥，并写入当前目录的 `veilmesh.toml`。若使用自建 broker，可加上 `--url 'tls://user:password@broker.example:8883'`。随后将生成的 TOML 安全复制到第二台机器并重命名为 `room.toml`，再执行：
+默认连接 `tls://broker.emqx.io:8883`，随机生成房间名和密钥，并写入当前目录的 `veilmesh.toml`。若使用自建 broker，可加上 `--url 'tls://user:password@broker.example:8883'`。在第一台机器上另开终端，进入相同目录并导出房间文件。
+
+```sh
+sudo ./veilmesh export-room room.toml
+```
+
+将 `room.toml` 安全传给第二台机器，并为它选择房间网段内的另一个地址。
 
 ```sh
 sudo ./veilmesh init --join room.toml --address 10.100.0.3/24 --run
 ```
 
-`--join` 只复用信令配置，每台机器仍会各自生成并保存节点身份。两台主机都需要能连上同一 MQTT broker，并具备可达的 IPv6 UDP 路径；默认按系统 IPv6 路由选择公网源地址，主动发起出站 UDP 有助于打通有状态防火墙的返回路径。若网络完全封锁 UDP，则需要先调整网络条件。
+`--join` 读取房间的信令配置、虚拟网段和 MTU，每台机器各自生成并保存节点身份。两台主机都需要能连上同一 MQTT broker，并具备可达的 IPv6 UDP 路径；默认按系统 IPv6 路由选择公网源地址，主动发起出站 UDP 有助于打通有状态防火墙的返回路径。若网络完全封锁 UDP，则需要先调整网络条件。
 
 在第一台机器上运行 `ping 10.100.0.3` 验证连通性。之后再次启动可直接运行下表命令，也可通过 `-c PATH` 指定配置文件：
 

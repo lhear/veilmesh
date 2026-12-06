@@ -1,9 +1,11 @@
 package io.veilmesh.app;
 
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -69,8 +71,10 @@ final class ProfileDraft {
     for (Iterator<String> sections = saved.keys(); sections.hasNext(); ) {
       String section = sections.next();
       JSONObject before = saved.optJSONObject(section);
-      for (Iterator<String> keys = before.keys(); keys.hasNext(); ) {
-        String key = keys.next();
+      Set<String> keys = new HashSet<>();
+      for (Iterator<String> i = before.keys(); i.hasNext(); ) keys.add(i.next());
+      for (Iterator<String> i = source.optJSONObject(section).keys(); i.hasNext(); ) keys.add(i.next());
+      for (String key : keys) {
         if (!Objects.equals(before.opt(key), value(section, key))) return true;
       }
     }

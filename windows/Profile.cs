@@ -94,40 +94,14 @@ namespace Veilmesh.Desktop
             using (var file = File.OpenRead(path)) {
                 if (file.Length > 65536) throw new InvalidDataException("配置文件超过 64 KiB。");
                 using (var reader = new StreamReader(file, Utf8, true)) {
-                    var profile = Native.Parse(reader.ReadToEnd());
-                    if (String.IsNullOrEmpty(profile.@interface.private_key)) {
-                        profile.@interface.private_key = local.@interface.private_key;
-                        string[] shared = profile.@interface.address.Split('/');
-                        string localIp = local.@interface.address.Split('/')[0];
-                        var remoteBytes = System.Net.IPAddress.Parse(shared[0]).GetAddressBytes();
-                        var localBytes = System.Net.IPAddress.Parse(localIp).GetAddressBytes();
-                        int prefix = Int32.Parse(shared[1]);
-                        bool sameSubnet = localBytes.Length == remoteBytes.Length;
-                        for (int bit = 0; sameSubnet && bit < prefix; bit++)
-                            sameSubnet = ((remoteBytes[bit / 8] ^ localBytes[bit / 8]) & (128 >> (bit % 8))) == 0;
-                        if (sameSubnet) {
-                            string sourceAddress = profile.@interface.address;
-                            profile.@interface.address = localIp + "/" + prefix;
-                            try { Native.Toml(profile); }
-                            catch (InvalidDataException) { profile.@interface.address = sourceAddress; }
-                        }
-                    }
-                    if (!String.IsNullOrEmpty(profile.signal.ca_file) && !Path.IsPathRooted(profile.signal.ca_file))
-                        profile.signal.ca_file = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(path), profile.signal.ca_file));
-                    return profile;
+                    return Native.ImportRoom(local, reader.ReadToEnd());
                 }
             }
         }
 
         internal static void Export(string path, Profile saved)
         {
-            var room = Native.Parse(Native.Toml(saved));
-            room.@interface.private_key = "";
-            room.@interface.sni = "";
-            room.@interface.advertise_ipv6 = null;
-            room.signal.ca_file = null;
-            room.signal.ca_pem = null;
-            WriteAtomic(path, Utf8.GetBytes(Native.Toml(room)));
+            WriteAtomic(path, Utf8.GetBytes(Native.ExportRoom(saved)));
         }
     }
 
@@ -160,6 +134,8 @@ namespace Veilmesh.Desktop
         const string Lib = "veilmesh.dll";
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
         private static extern IntPtr veilmesh_windows_config(byte[] text, [MarshalAs(UnmanagedType.I1)]bool json);
+        [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
+        private static extern IntPtr veilmesh_windows_room(byte[] local, byte[] room);
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
         private static extern IntPtr veilmesh_windows_status(IntPtr handle);
         [DllImport(Lib, CallingConvention = CallingConvention.Cdecl)]
@@ -200,6 +176,12 @@ namespace Veilmesh.Desktop
         internal static Profile Parse(string toml) { return Unpack<Profile>(veilmesh_windows_config(Input(toml), false)); }
         internal static string Toml(Profile profile) {
             return Unpack<string>(veilmesh_windows_config(Input(Json.Serialize(profile)), true));
+        }
+        internal static Profile ImportRoom(Profile local, string room) {
+            return Unpack<Profile>(veilmesh_windows_room(Input(Json.Serialize(local)), Input(room)));
+        }
+        internal static string ExportRoom(Profile local) {
+            return Unpack<string>(veilmesh_windows_room(Input(Json.Serialize(local)), null));
         }
         internal static Snapshot Status(IntPtr handle) { return Unpack<Snapshot>(veilmesh_windows_status(handle)); }
         private static IOException Failure(byte[] error) {

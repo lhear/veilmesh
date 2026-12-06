@@ -6,6 +6,7 @@
 
 extern char *veilmesh_android_identity(void);
 extern char *veilmesh_android_config(const char *, bool);
+extern char *veilmesh_android_room(const char *, const char *);
 extern char *veilmesh_android_status(const veilmesh_handle *);
 extern void veilmesh_android_free(char *);
 
@@ -53,6 +54,21 @@ JNIEXPORT jbyteArray JNICALL API(convert)(JNIEnv *env,jclass cls,jbyteArray byte
     char *out=veilmesh_android_config(raw,json);
     free(raw);
     return reply(env,out);
+}
+JNIEXPORT jbyteArray JNICALL API(room)(JNIEnv *env, jclass cls, jbyteArray profile, jbyteArray room) {
+    char *local = read_bytes(env, profile);
+    if (!local) return NULL;
+    char *file = room ? read_bytes(env, room) : NULL;
+    if (room && (!file || memchr(file, 0, (size_t)(*env)->GetArrayLength(env, room)))) {
+        free(local);
+        free(file);
+        (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/IllegalArgumentException"), "Invalid room file");
+        return NULL;
+    }
+    char *out = veilmesh_android_room(local, file);
+    free(local);
+    free(file);
+    return reply(env, out);
 }
 JNIEXPORT jlong JNICALL API(start)(JNIEnv *env,jclass cls,jobject service,jbyteArray bytes) {
     char error[512]="Native initialization failed";

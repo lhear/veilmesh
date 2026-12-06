@@ -12,6 +12,8 @@ final class Native {
 
   static native byte[] convert(byte[] text, boolean fromJson);
 
+  static native byte[] room(byte[] profile, byte[] room);
+
   static native long start(MeshService service, byte[] toml);
 
   static native byte[] status(long handle);
@@ -29,6 +31,14 @@ final class Native {
 
   static JSONObject parse(String toml) throws Exception {
     return (JSONObject) value(convert(toml.getBytes(StandardCharsets.UTF_8), false));
+  }
+
+  static String exportRoom(JSONObject local) throws Exception {
+    return (String) value(room(local.toString().getBytes(StandardCharsets.UTF_8), null));
+  }
+
+  static JSONObject importRoom(JSONObject local, byte[] file) throws Exception {
+    return (JSONObject) value(room(local.toString().getBytes(StandardCharsets.UTF_8), file));
   }
 
   static String toml(JSONObject config) throws Exception {

@@ -1,3 +1,6 @@
+mod room;
+pub use room::Room;
+
 use anyhow::{anyhow, ensure, Context, Result};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
@@ -51,6 +54,9 @@ pub struct Interface {
 fn mqtt_interval() -> u16 {
     45
 }
+pub const DEFAULT_ADDRESS: IpNet =
+    IpNet::new_assert(IpAddr::V4(std::net::Ipv4Addr::new(10, 100, 0, 2)), 24);
+
 fn mtu() -> u16 {
     1280
 }
@@ -181,17 +187,22 @@ impl Config {
         // TOML parse errors can quote lines containing secrets.
         let cfg: Self = toml::from_str(data)
             .map_err(|e: toml::de::Error| anyhow!("invalid TOML configuration: {}", e.message()))?;
-        let broker = cfg.signal.broker()?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub(crate) fn validate(&self) -> Result<()> {
+        let broker = self.signal.broker()?;
         ensure!(
-            !cfg.signal.room.trim().is_empty(),
+            !self.signal.room.trim().is_empty(),
             "signal.room is required"
         );
-        key(&cfg.signal.room_key).context("signal.room_key")?;
+        key(&self.signal.room_key).context("signal.room_key")?;
         ensure!(
-            cfg.signal.keep_alive_secs >= 5,
+            self.signal.keep_alive_secs >= 5,
             "MQTT keepalive must be at least 5 s"
         );
-        let i = &cfg.interface;
+        let i = &self.interface;
         ensure!(
             usable(i.address, i.address.addr()),
             "unusable interface.address"
@@ -221,7 +232,7 @@ impl Config {
         if !i.private_key.is_empty() {
             identity_der(&i.private_key).context("interface.private_key")?;
         }
-        Ok(cfg)
+        Ok(())
     }
 
     pub fn load(path: &Path) -> Result<Self> {
