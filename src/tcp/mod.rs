@@ -341,7 +341,7 @@ impl Streams {
             {
                 return;
             }
-            f.attach(pair, k, link, self.tx.clone());
+            f.attach(pair, k, conn, self.tx.clone());
             self.drive(k, tun, None);
             return;
         }

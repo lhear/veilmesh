@@ -27,7 +27,7 @@ pub(super) struct Flow {
     pub opener: bool,
     pub link: Option<usize>,
     pub deadline: Option<Instant>,
-    pub detached_until: Option<Instant>,
+    pub(super) recover_until: Option<Instant>,
     phase_until: Option<Instant>,
     local: Local,
     window: usize,
@@ -81,7 +81,7 @@ impl Flow {
             established: false,
             link: None,
             deadline: None,
-            detached_until: None,
+            recover_until: None,
             phase_until: Some(Instant::now() + Duration::from_secs(20)),
             transport: None,
             replay: VecDeque::new(),
@@ -106,18 +106,22 @@ impl Flow {
         &mut self,
         pair: wire::Pair,
         key: FlowKey,
-        link: usize,
+        conn: &quinn::Connection,
         events: mpsc::Sender<wire::Event>,
     ) {
         self.detach();
-        self.link = Some(link);
-        self.detached_until = Some(Instant::now() + Duration::from_secs(20));
-        self.transport = Some(Transport::new(pair, (key, self.id, link), events));
+        self.link = Some(conn.stable_id());
+        self.transport = Some(Transport::new(
+            pair,
+            (key, self.id, conn.stable_id()),
+            events,
+            conn.clone(),
+        ));
     }
     pub fn detach(&mut self) {
         self.link = None;
         self.transport = None;
-        self.detached_until
+        self.recover_until
             .get_or_insert_with(|| Instant::now() + RECOVERY);
         self.cursor = None;
         self.last_state = None;
@@ -129,7 +133,7 @@ impl Flow {
         self.written_end = false;
     }
     pub fn next_poll(&self) -> Option<Instant> {
-        [self.deadline, self.phase_until, self.detached_until]
+        [self.deadline, self.phase_until, self.recover_until]
             .into_iter()
             .flatten()
             .min()
@@ -142,7 +146,11 @@ impl Flow {
                     (self.peer_window..=MAX_WINDOW).contains(&window),
                     "invalid TCP window"
                 );
-                self.detached_until = None;
+                ensure!(
+                    self.recover_until
+                        .is_none_or(|until| Instant::now() < until),
+                    "TCP recovery expired"
+                );
                 ensure!(
                     (self.base..=self.cursor.unwrap_or(self.high)).contains(&ack),
                     "invalid TCP byte acknowledgement"
@@ -160,6 +168,7 @@ impl Flow {
                     );
                     self.confirmed_fin = true;
                 }
+                self.recover_until = None;
             }
             Frame::Data(data) => {
                 ensure!(
@@ -223,7 +232,7 @@ impl Flow {
     ) -> Result<bool> {
         let now = Instant::now();
         ensure!(
-            ![self.phase_until, self.detached_until]
+            ![self.phase_until, self.recover_until]
                 .into_iter()
                 .flatten()
                 .any(|t| now >= t),
@@ -394,6 +403,22 @@ mod tests {
         f.high = 11;
         assert!(f.frame(state(2)).is_err());
         f.frame(state(1)).unwrap();
+        assert!(f.frame(state(0)).is_err());
+    }
+
+    #[test]
+    fn repeated_detaches_preserve_the_original_recovery_deadline() {
+        let mut f = flow();
+        f.detach();
+        let until = Instant::now() + Duration::from_secs(3);
+        f.recover_until = Some(until);
+        f.detach();
+        assert_eq!(f.recover_until, Some(until));
+        assert!(f.frame(state(1)).is_err());
+        assert_eq!(f.recover_until, Some(until));
+        f.frame(state(0)).unwrap();
+        assert!(f.recover_until.is_none());
+        f.recover_until = Some(Instant::now());
         assert!(f.frame(state(0)).is_err());
     }
 

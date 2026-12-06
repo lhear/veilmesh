@@ -114,40 +114,65 @@ pub(super) async fn open(
             pair,
             incoming: false,
         },
+        Err(_) if resume => {
+            conn.close(0u8.into(), b"TCP resume timed out");
+            Event::Failed((key, id, link))
+        }
         _ => Event::Failed((key, id, link)),
     };
     let _ = events.send(event).await;
 }
 
-async fn read(recv: &mut RecvStream, tag: Tag, events: &mpsc::Sender<Event>) -> Result<()> {
+async fn read_frame(recv: &mut RecvStream) -> Result<Frame> {
     let mut hdr = [0; 2];
+    let Some(n) = recv.read(&mut hdr).await? else {
+        return Ok(Frame::End);
+    };
+    recv.read_exact(&mut hdr[n..]).await?;
+    let size = u16::from_be_bytes(hdr);
+    Ok(match size {
+        0 => {
+            let mut buf = [0; 13];
+            recv.read_exact(&mut buf).await?;
+            ensure!(buf[8] & !(READY | FIN_ACK) == 0, "invalid stream state");
+            Frame::State(
+                u64::from_be_bytes(buf[..8].try_into()?),
+                buf[8],
+                u32::from_be_bytes(buf[9..].try_into()?),
+            )
+        }
+        u16::MAX => Frame::Fin,
+        n if usize::from(n) <= CHUNK => {
+            let mut bytes = vec![0; usize::from(n)];
+            recv.read_exact(&mut bytes).await?;
+            Frame::Data(bytes.into())
+        }
+        _ => anyhow::bail!("invalid stream frame length"),
+    })
+}
+
+async fn read(
+    recv: &mut RecvStream,
+    tag: Tag,
+    events: &mpsc::Sender<Event>,
+    conn: &Connection,
+) -> Result<()> {
+    // Only synchronization has a per-attempt timeout. An established stream can
+    // stay silent until its QUIC transport expires or an application writes.
+    let mut frame = match timeout(Duration::from_secs(20), read_frame(recv)).await {
+        Ok(frame) => frame?,
+        Err(_) => {
+            conn.close(0u8.into(), b"TCP stream synchronization timed out");
+            anyhow::bail!("TCP stream synchronization timed out");
+        }
+    };
     loop {
-        let Some(n) = recv.read(&mut hdr).await? else {
-            events.send(Event::Read(tag, Frame::End)).await?;
-            return Ok(());
-        };
-        recv.read_exact(&mut hdr[n..]).await?;
-        let size = u16::from_be_bytes(hdr);
-        let frame = match size {
-            0 => {
-                let mut buf = [0; 13];
-                recv.read_exact(&mut buf).await?;
-                ensure!(buf[8] & !(READY | FIN_ACK) == 0, "invalid stream state");
-                Frame::State(
-                    u64::from_be_bytes(buf[..8].try_into()?),
-                    buf[8],
-                    u32::from_be_bytes(buf[9..].try_into()?),
-                )
-            }
-            u16::MAX => Frame::Fin,
-            n if usize::from(n) <= CHUNK => {
-                let mut bytes = vec![0; usize::from(n)];
-                recv.read_exact(&mut bytes).await?;
-                Frame::Data(bytes.into())
-            }
-            _ => anyhow::bail!("invalid stream frame length"),
-        };
+        let end = matches!(frame, Frame::End);
         events.send(Event::Read(tag, frame)).await?;
+        if end {
+            return Ok(());
+        }
+        frame = read_frame(recv).await?;
     }
 }
 
@@ -198,14 +223,14 @@ pub(super) struct Transport {
     _workers: JoinSet<()>,
 }
 impl Transport {
-    pub fn new(pair: Pair, tag: Tag, events: mpsc::Sender<Event>) -> Self {
+    pub fn new(pair: Pair, tag: Tag, events: mpsc::Sender<Event>, conn: Connection) -> Self {
         let (queue, rx) = mpsc::channel(8);
         let (mut send, mut recv) = pair;
         let mut workers = JoinSet::new();
         workers.spawn(async move {
             // Dropping the peer's read half or an invalid frame resets both halves.
             let result = tokio::try_join!(
-                read(&mut recv, tag, &events),
+                read(&mut recv, tag, &events, &conn),
                 write(&mut send, rx, tag, &events)
             );
             if let Err(e) = result.context("TCP stream stopped") {
