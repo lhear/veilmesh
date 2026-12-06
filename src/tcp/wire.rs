@@ -176,34 +176,28 @@ async fn read(
     }
 }
 
+pub(super) fn state_frame(offset: u64, flags: u8, window: u32) -> Bytes {
+    let mut bytes = BytesMut::with_capacity(15);
+    bytes.put_u16(0);
+    bytes.put_u64(offset);
+    bytes.put_u8(flags);
+    bytes.put_u32(window);
+    bytes.freeze()
+}
+
 async fn write(
     send: &mut SendStream,
-    mut queue: mpsc::Receiver<Frame>,
+    mut queue: mpsc::Receiver<Option<Bytes>>,
     tag: Tag,
     events: &mpsc::Sender<Event>,
 ) -> Result<()> {
     let mut frames = Vec::with_capacity(8);
-    let mut bytes = BytesMut::new();
+    let mut chunks = Vec::with_capacity(8);
     while queue.recv_many(&mut frames, 8).await > 0 {
-        let mut finish = false;
-        for frame in frames.drain(..) {
-            match frame {
-                Frame::Data(data) => {
-                    bytes.put_u16(data.len() as u16);
-                    bytes.extend_from_slice(&data);
-                }
-                Frame::State(offset, flags, window) => {
-                    bytes.put_u16(0);
-                    bytes.put_u64(offset);
-                    bytes.put_u8(flags);
-                    bytes.put_u32(window);
-                }
-                Frame::Fin => bytes.put_u16(u16::MAX),
-                Frame::End => finish = true,
-            }
-        }
-        send.write_all(&bytes).await?;
-        bytes.clear();
+        let finish = matches!(frames.last(), Some(None));
+        chunks.extend(frames.drain(..).flatten());
+        send.write_all_chunks(&mut chunks).await?;
+        chunks.clear();
         if finish {
             send.finish()?;
             ensure!(
@@ -219,7 +213,7 @@ async fn write(
 }
 
 pub(super) struct Transport {
-    pub queue: mpsc::Sender<Frame>,
+    pub queue: mpsc::Sender<Option<Bytes>>,
     _workers: JoinSet<()>,
 }
 impl Transport {

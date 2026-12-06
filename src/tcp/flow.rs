@@ -4,7 +4,7 @@ use super::{
     FlowKey, Id,
 };
 use anyhow::{ensure, Result};
-use bytes::Bytes;
+use bytes::{BufMut, Bytes, BytesMut};
 use smoltcp::socket::tcp::State;
 use std::sync::Arc;
 use std::{collections::VecDeque, net::SocketAddr, time::Duration};
@@ -19,6 +19,47 @@ use tun_rs::AsyncDevice;
 const MIN_WINDOW: usize = 128 * 1024;
 pub(super) const MAX_WINDOW: usize = 4 * 1024 * 1024;
 pub(super) const RECOVERY: Duration = Duration::from_secs(90);
+
+// Store each payload once, including its wire length. Fully acknowledged
+// blocks drop from the front. Only a resume in the middle needs a new header.
+#[derive(Default)]
+struct Replay {
+    blocks: VecDeque<(u64, Bytes)>,
+    end: u64,
+    slab: BytesMut,
+}
+impl Replay {
+    fn push(&mut self, data: &[u8]) {
+        let size = data.len() + 2;
+        if self.slab.capacity() < size {
+            self.slab = BytesMut::with_capacity(CHUNK.max(size));
+        }
+        self.slab.put_u16(data.len() as u16);
+        self.slab.extend_from_slice(data);
+        self.end += data.len() as u64;
+        self.blocks
+            .push_back((self.end, self.slab.split().freeze()));
+    }
+
+    fn acknowledge(&mut self, offset: u64) {
+        while self.blocks.front().is_some_and(|(end, _)| *end <= offset) {
+            self.blocks.pop_front();
+        }
+    }
+
+    fn frame_at(&self, offset: u64) -> (u64, Bytes) {
+        let i = self.blocks.partition_point(|(end, _)| *end <= offset);
+        let (end, block) = &self.blocks[i];
+        let remaining = (end - offset) as usize;
+        if remaining + 2 == block.len() {
+            return (*end, block.clone());
+        }
+        let mut frame = BytesMut::with_capacity(remaining + 2);
+        frame.put_u16(remaining as u16);
+        frame.extend_from_slice(&block[block.len() - remaining..]);
+        (*end, frame.freeze())
+    }
+}
 
 pub(super) struct Flow {
     pub id: Id,
@@ -38,7 +79,7 @@ pub(super) struct Flow {
     established: bool,
     transport: Option<Transport>,
     // Absolute byte positions in the outbound direction.
-    replay: VecDeque<u8>,
+    replay: Replay,
     base: u64,
     high: u64,
     cursor: Option<u64>,
@@ -84,7 +125,7 @@ impl Flow {
             recover_until: None,
             phase_until: Some(Instant::now() + Duration::from_secs(20)),
             transport: None,
-            replay: VecDeque::new(),
+            replay: Replay::default(),
             base: 0,
             high: 0,
             cursor: None,
@@ -155,15 +196,14 @@ impl Flow {
                     (self.base..=self.cursor.unwrap_or(self.high)).contains(&ack),
                     "invalid TCP byte acknowledgement"
                 );
-                let discard = (ack - self.base) as usize;
-                self.replay.drain(..discard);
+                self.replay.acknowledge(ack);
                 self.base = ack;
                 self.peer_window = window;
                 self.cursor.get_or_insert(ack);
                 self.peer_ready |= flags & READY != 0;
                 if flags & FIN_ACK != 0 {
                     ensure!(
-                        self.local_fin && self.replay.is_empty(),
+                        self.local_fin && self.base == self.replay.end,
                         "premature FIN acknowledgement"
                     );
                     self.confirmed_fin = true;
@@ -257,10 +297,18 @@ impl Flow {
             socket.state() != State::Closed || self.applied_fin && self.local_fin,
             "local TCP reset"
         );
-        while socket.can_recv() && self.replay.len() < window {
+        // Bound descriptor overhead as well as bytes for tiny writes.
+        let limit = self.base + window as u64;
+        while socket.can_recv()
+            && self.replay.end < limit
+            && self.replay.blocks.len() < window / 128
+        {
             socket.recv(|bytes| {
-                let n = bytes.len().min(window - self.replay.len());
-                self.replay.extend(&bytes[..n]);
+                let n = bytes
+                    .len()
+                    .min((limit - self.replay.end) as usize)
+                    .min(CHUNK);
+                self.replay.push(&bytes[..n]);
                 (n, ())
             })?;
         }
@@ -302,41 +350,35 @@ impl Flow {
         let flags = (u8::from(self.established) * READY) | (u8::from(self.applied_fin) * FIN_ACK);
         let state = (self.received, flags, self.window as u32);
         if self.last_state != Some(state) {
-            if wire
-                .queue
-                .try_send(Frame::State(state.0, state.1, state.2))
-                .is_err()
-            {
+            let Ok(slot) = wire.queue.try_reserve() else {
                 return;
-            }
+            };
+            slot.send(Some(wire::state_frame(state.0, state.1, state.2)));
             self.last_state = Some(state);
         }
         let Some(cursor) = self.cursor.as_mut() else {
             return;
         };
-        while *cursor < self.base + self.replay.len() as u64 {
+        while *cursor < self.replay.end {
             let Ok(slot) = wire.queue.try_reserve() else {
                 return;
             };
-            let skip = (*cursor - self.base) as usize;
-            let (head, tail) = self.replay.as_slices();
-            let bytes = if skip < head.len() {
-                &head[skip..]
-            } else {
-                &tail[skip - head.len()..]
-            };
-            let chunk = &bytes[..bytes.len().min(CHUNK)];
-            slot.send(Frame::Data(Bytes::copy_from_slice(chunk)));
-            *cursor += chunk.len() as u64;
+            let (end, frame) = self.replay.frame_at(*cursor);
+            slot.send(Some(frame));
+            *cursor = end;
             self.high = self.high.max(*cursor);
         }
         if self.local_fin && !self.sent_fin {
-            if wire.queue.try_send(Frame::Fin).is_err() {
+            if wire
+                .queue
+                .try_send(Some(Bytes::from_static(&[0xff, 0xff])))
+                .is_err()
+            {
                 return;
             }
             self.sent_fin = true;
         }
-        if self.applied_fin && self.confirmed_fin && wire.queue.try_send(Frame::End).is_ok() {
+        if self.applied_fin && self.confirmed_fin && wire.queue.try_send(None).is_ok() {
             self.sent_end = true;
         }
     }
@@ -365,7 +407,7 @@ mod tests {
     #[test]
     fn resume_discards_only_bytes_accepted_by_the_peer() {
         let mut f = flow();
-        f.replay.extend(b"abcdefgh");
+        f.replay.push(b"abcdefgh");
         f.high = 6;
         f.cursor = Some(6);
         f.frame(state(2)).unwrap();
@@ -377,7 +419,7 @@ mod tests {
         assert_eq!(f.received, 3);
         assert!(f.frame(state(7)).is_err());
         f.frame(state(4)).unwrap();
-        assert_eq!(f.replay.into_iter().collect::<Vec<_>>(), b"efgh");
+        assert_eq!(&f.replay.frame_at(f.base).1[2..], b"efgh");
         assert_eq!(f.cursor, Some(4));
     }
 
@@ -398,12 +440,31 @@ mod tests {
         f.incoming.clear();
         f.frame(Frame::Fin).unwrap();
         assert!(f.frame(data()).is_err());
-        f.replay.extend(b"acknowledged");
+        f.replay.push(b"acknowledged");
         f.cursor = Some(1);
         f.high = 11;
         assert!(f.frame(state(2)).is_err());
         f.frame(state(1)).unwrap();
         assert!(f.frame(state(0)).is_err());
+    }
+
+    #[test]
+    fn replay_reuses_whole_frames_and_resumes_at_any_byte() {
+        let mut replay = Replay::default();
+        replay.push(b"abc");
+        replay.push(b"defg");
+        assert_eq!(replay.frame_at(0).1.as_ptr(), replay.blocks[0].1.as_ptr());
+        for offset in 0..7 {
+            replay.acknowledge(offset);
+            let (end, frame) = replay.frame_at(offset);
+            assert_eq!(
+                u16::from_be_bytes([frame[0], frame[1]]) as u64,
+                end - offset
+            );
+            assert_eq!(&frame[2..], &b"abcdefg"[offset as usize..end as usize]);
+        }
+        replay.acknowledge(7);
+        assert!(replay.blocks.is_empty());
     }
 
     #[test]
