@@ -1,3 +1,4 @@
+pub(crate) mod packets;
 use crate::config::Interface;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 use anyhow::Context;
@@ -59,6 +60,8 @@ enum Routes {
 
 pub struct Device {
     pub tun: AsyncDevice,
+    #[cfg(target_os = "linux")]
+    pub(crate) writes: Option<Box<packets::WriteBatch>>,
     routes: Routes,
     installed: BTreeSet<IpAddr>,
 }
@@ -112,19 +115,26 @@ impl Device {
             Platform::Desktop => {
                 let address = cfg.address.addr();
                 #[cfg(windows)]
-                let b = windows_tun_builder(address);
+                let tun = windows_tun_builder(address).build_async();
                 #[cfg(not(windows))]
-                let b = tun_rs::DeviceBuilder::new().mtu(cfg.mtu);
-                #[cfg(target_os = "macos")]
-                let b = b.associate_route(false);
-                #[cfg(not(windows))]
-                let b = match address {
-                    IpAddr::V4(a) => b.ipv4(a, 32, None),
-                    IpAddr::V6(a) => b.ipv6(a, 128),
+                let builder = || {
+                    let b = tun_rs::DeviceBuilder::new().mtu(cfg.mtu);
+                    #[cfg(target_os = "macos")]
+                    let b = b.associate_route(false);
+                    match address {
+                        IpAddr::V4(a) => b.ipv4(a, 32, None),
+                        IpAddr::V6(a) => b.ipv6(a, 128),
+                    }
                 };
-                let tun = b
-                    .build_async()
-                    .context("create TUN (administrator/root or CAP_NET_ADMIN required)")?;
+                #[cfg(target_os = "macos")]
+                let tun = builder().build_async();
+                #[cfg(target_os = "linux")]
+                let tun = builder().offload(true).build_async().or_else(|e| {
+                    tracing::debug!(%e, "retrying TUN creation without offload");
+                    builder().build_async()
+                });
+                let tun =
+                    tun.context("create TUN (administrator/root or CAP_NET_ADMIN required)")?;
                 #[cfg(windows)]
                 {
                     // Acquire the Wintun session before changing a potentially shared adapter.
@@ -151,6 +161,8 @@ impl Device {
             }
         };
         Ok(Self {
+            #[cfg(target_os = "linux")]
+            writes: tun.tcp_gso().then(Box::default),
             tun,
             routes,
             installed,

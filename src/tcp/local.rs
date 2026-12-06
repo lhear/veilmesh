@@ -1,5 +1,8 @@
 //! A TCP endpoint facing the local kernel through TUN. Each socket uses the
 //! authenticated peer's virtual address and port, including for active opens.
+#[cfg(target_os = "linux")]
+use crate::device::packets::WriteBatch;
+use crate::device::{packets::send_packet, Device};
 use anyhow::{anyhow, Result};
 use smoltcp::{
     iface::{Config, Interface, SocketHandle, SocketSet},
@@ -29,6 +32,8 @@ impl Local {
             input: None,
             scratch: &mut scratch,
             tun: None,
+            #[cfg(target_os = "linux")]
+            batch: None,
             error: None,
         };
         let mut iface = Interface::new(cfg, &mut port, TcpInstant::ZERO);
@@ -65,12 +70,14 @@ impl Local {
         self.sockets.get_mut(self.handle)
     }
 
-    pub fn ingest(&mut self, tun: &AsyncDevice, packet: &[u8]) -> Result<()> {
+    pub fn ingest(&mut self, device: &mut Device, packet: &[u8]) -> Result<()> {
         let time = TcpInstant::from_micros(self.clock.elapsed().as_micros() as i64);
         let mut port = Port {
             input: Some(packet),
             scratch: &mut self.scratch,
-            tun: Some(tun),
+            tun: Some(&device.tun),
+            #[cfg(target_os = "linux")]
+            batch: None,
             error: None,
         };
         self.iface
@@ -81,7 +88,7 @@ impl Local {
         Ok(())
     }
 
-    pub fn poll(&mut self, tun: &AsyncDevice, input: Option<&[u8]>) -> Result<Option<Instant>> {
+    pub fn poll(&mut self, device: &mut Device, input: Option<&[u8]>) -> Result<Option<Instant>> {
         // smoltcp also schedules its socket timeout for an idle established socket.
         // Arm it only while local payload is outstanding (e.g. a vanished host).
         let socket = self.socket();
@@ -91,7 +98,9 @@ impl Local {
         let mut port = Port {
             input,
             scratch: &mut self.scratch,
-            tun: Some(tun),
+            tun: Some(&device.tun),
+            #[cfg(target_os = "linux")]
+            batch: device.writes.as_deref_mut(),
             error: None,
         };
         if input.is_some() {
@@ -111,6 +120,17 @@ impl Local {
         if let Some(error) = port.error {
             return Err(error.into());
         }
+        #[cfg(target_os = "linux")]
+        if let Some(batch) = &mut device.writes {
+            if let Err(e) = batch.flush(&device.tun) {
+                if !matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+                ) {
+                    return Err(e.into());
+                }
+            }
+        }
         Ok(self
             .iface
             .poll_delay(time, &self.sockets)
@@ -126,6 +146,8 @@ struct Port<'a> {
     input: Option<&'a [u8]>,
     scratch: &'a mut [u8],
     tun: Option<&'a AsyncDevice>,
+    #[cfg(target_os = "linux")]
+    batch: Option<&'a mut WriteBatch>,
     error: Option<io::Error>,
 }
 struct Rx<'a>(&'a [u8]);
@@ -137,10 +159,14 @@ impl phy::RxToken for Rx<'_> {
 struct Tx<'a, 'b>(&'a mut Port<'b>);
 impl phy::TxToken for Tx<'_, '_> {
     fn consume<R, F: FnOnce(&mut [u8]) -> R>(self, len: usize, f: F) -> R {
+        #[cfg(target_os = "linux")]
+        if let Some(batch) = self.0.batch.as_deref_mut() {
+            return f(batch.packet(len));
+        }
         let bytes = &mut self.0.scratch[..len];
         let result = f(bytes);
         if let Some(tun) = self.0.tun {
-            if let Err(e) = tun.try_send(bytes) {
+            if let Err(e) = send_packet(tun, bytes) {
                 if !matches!(
                     e.kind(),
                     io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted

@@ -3,6 +3,7 @@ use super::{
     wire::{self, Frame, Transport, CHUNK, FIN_ACK, READY},
     FlowKey, Id,
 };
+use crate::device::Device;
 use anyhow::{ensure, Result};
 use bytes::{BufMut, Bytes, BytesMut};
 use smoltcp::socket::tcp::State;
@@ -12,7 +13,6 @@ use tokio::{
     sync::{mpsc, OwnedSemaphorePermit, Semaphore},
     time::Instant,
 };
-use tun_rs::AsyncDevice;
 
 // Retain bytes until the peer has put them in its surviving local TCP socket.
 // This bounds replay memory and propagates backpressure to the application.
@@ -250,7 +250,7 @@ impl Flow {
         self.written_end = true;
     }
 
-    pub fn abort(&mut self, tun: &AsyncDevice) {
+    pub fn abort(&mut self, tun: &mut Device) {
         self.local.socket().abort();
         // A SYN held while the remote service was connecting also needs a reset.
         let _ = self.local.poll(tun, self.syn.take().as_deref());
@@ -279,7 +279,7 @@ impl Flow {
 
     pub fn drive(
         &mut self,
-        tun: &AsyncDevice,
+        tun: &mut Device,
         packet: Option<&[u8]>,
         budget: &Arc<Semaphore>,
     ) -> Result<bool> {

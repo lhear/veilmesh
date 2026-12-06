@@ -2,6 +2,7 @@ mod flow;
 mod local;
 mod wire;
 
+use crate::device::Device;
 use crate::{config, packet, signal::Peer, tls::Key};
 use bytes::Bytes;
 use flow::Flow;
@@ -17,7 +18,6 @@ use tokio::{
     task::JoinSet,
     time::Instant,
 };
-use tun_rs::AsyncDevice;
 
 pub(crate) use wire::Event;
 pub(crate) const PER_PEER: u32 = 64;
@@ -120,7 +120,7 @@ impl Streams {
             None => std::future::pending().await,
         }
     }
-    pub fn timers(&mut self, tun: &AsyncDevice) {
+    pub fn timers(&mut self, tun: &mut Device) {
         let now = Instant::now();
         let due: Vec<_> = self
             .flows
@@ -137,12 +137,12 @@ impl Streams {
             self.drive(k, tun, None);
         }
     }
-    fn remove(&mut self, k: FlowKey, tun: &AsyncDevice) {
+    fn remove(&mut self, k: FlowKey, tun: &mut Device) {
         if let Some(mut f) = self.flows.remove(&k) {
             f.abort(tun);
         }
     }
-    fn drive(&mut self, k: FlowKey, tun: &AsyncDevice, packet: Option<&[u8]>) {
+    fn drive(&mut self, k: FlowKey, tun: &mut Device, packet: Option<&[u8]>) {
         let Some(f) = self.flows.get_mut(&k) else {
             return;
         };
@@ -214,7 +214,7 @@ impl Streams {
             .values()
             .any(|f| f.peer_ip == ip && f.needs_route())
     }
-    pub fn forget(&mut self, peer: Key, tun: &AsyncDevice) {
+    pub fn forget(&mut self, peer: Key, tun: &mut Device) {
         let keys: Vec<_> = self
             .flows
             .keys()
@@ -230,7 +230,7 @@ impl Streams {
         &mut self,
         peers: &HashMap<Key, Peer>,
         routes: &HashMap<IpAddr, Key>,
-        tun: &AsyncDevice,
+        tun: &mut Device,
     ) {
         let invalid: Vec<_> = self
             .flows
@@ -257,7 +257,7 @@ impl Streams {
         }
     }
 
-    pub fn held_packet(&mut self, peer: Key, bytes: &[u8], tun: &AsyncDevice) {
+    pub fn held_packet(&mut self, peer: Key, bytes: &[u8], tun: &mut Device) {
         if let Some(seg) = segment(bytes) {
             let key = FlowKey {
                 peer,
@@ -273,7 +273,7 @@ impl Streams {
         peer: &Peer,
         conn: Option<&Connection>,
         bytes: &[u8],
-        tun: &AsyncDevice,
+        tun: &mut Device,
     ) -> bool {
         let Some(seg) = segment(bytes) else {
             return false;
@@ -330,13 +330,13 @@ impl Streams {
         true
     }
 
-    pub fn flush_packets(&mut self, tun: &AsyncDevice) {
+    pub fn flush_packets(&mut self, tun: &mut Device) {
         while let Some(k) = self.dirty.pop() {
             self.drive(k, tun, None);
         }
     }
 
-    pub fn event(&mut self, event: Event, peer: &Peer, conn: &Connection, tun: &AsyncDevice) {
+    pub fn event(&mut self, event: Event, peer: &Peer, conn: &Connection, tun: &mut Device) {
         let (k, id, link) = event.tag();
         if link != conn.stable_id() {
             return;

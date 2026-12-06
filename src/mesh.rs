@@ -245,7 +245,7 @@ impl Mesh {
         (self.bus.connected.clone(), self.bus.local.subscribe())
     }
     pub async fn run(mut self, mut stop: watch::Receiver<bool>) -> Result<()> {
-        let mut buf = vec![0; usize::from(self.local.mtu) + 1];
+        let mut reader = crate::device::packets::PacketReader::new(&self.device, self.local.mtu);
         let mut address_check = time::interval(Duration::from_secs(15));
         address_check.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
         let mut maintenance = time::interval(Duration::from_secs(1));
@@ -255,25 +255,25 @@ impl Mesh {
             let ready = self.directory_deadline.is_none();
             tokio::select! {
                 _ = stop.changed() => break,
-                n = self.device.tun.recv(&mut buf), if ready => {
+                n = self.device.tun.recv(&mut reader.buffer), if ready => {
                     let n = match n {
                         Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                         n => n.context("read TUN")?,
                     };
                     anyhow::ensure!(n > 0, "TUN closed");
-                    self.outbound(&buf[..n]);
+                    let mut count = reader.dispatch(n, |ip| self.outbound(ip));
                     // Amortize stream framing over packets already waiting on the TUN.
                     // Return to select regularly so control messages and timers stay responsive.
-                    for _ in 1..32 {
-                        match self.device.tun.try_recv(&mut buf) {
+                    while count < 32 {
+                        match self.device.tun.try_recv(&mut reader.buffer) {
                             Ok(0) => anyhow::bail!("TUN closed"),
-                            Ok(n) => self.outbound(&buf[..n]),
+                            Ok(n) => count += reader.dispatch(n, |ip| self.outbound(ip)),
                             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => break,
                             Err(e) => return Err(e).context("read TUN"),
                         }
                     }
-                    self.tcp.flush_packets(&self.device.tun);
+                    self.tcp.flush_packets(&mut self.device);
                 }
                 update = self.bus.updates.recv() => self.update(update.context("signal worker stopped")?)?,
                 event = self.tcp.events.recv(), if ready => {
@@ -282,12 +282,12 @@ impl Mesh {
                     if let (Some(peer), Some(link)) = (self.peers.get(&key), self.links.get_mut(&key)) {
                         if self.routes.get(&peer.address) == Some(&key) {
                             link.last_data = Instant::now();
-                            self.tcp.event(event, peer, &link.conn, &self.device.tun);
+                            self.tcp.event(event, peer, &link.conn, &mut self.device);
                         }
                     }
                 }
                 _ = tcp::Streams::timer(self.directory_deadline), if !ready => self.finish_directory()?,
-                _ = tcp::Streams::timer(deadline), if ready => self.tcp.timers(&self.device.tun),
+                _ = tcp::Streams::timer(deadline), if ready => self.tcp.timers(&mut self.device),
                 packet = self.recv.recv(), if ready => self.inbound(packet.context("data worker stopped")?)?,
                 incoming = self.endpoint.accept(), if ready => {
                     let incoming = incoming.context("QUIC endpoint stopped")?;
@@ -436,7 +436,7 @@ impl Mesh {
                             .get(&p.public_key)
                             .is_some_and(|old| old.boot != p.boot || old.address != p.address)
                     {
-                        self.tcp.forget(p.public_key, &self.device.tun);
+                        self.tcp.forget(p.public_key, &mut self.device);
                     }
                     self.peers.remove(&p.public_key);
                 }
@@ -494,7 +494,7 @@ impl Mesh {
             self.links.remove(&key);
             self.tcp.detach(key);
         }
-        self.tcp.validate(&self.peers, &routes, &self.device.tun);
+        self.tcp.validate(&self.peers, &routes, &mut self.device);
         self.retain_pending(|key, _| keys.contains(key));
         *self
             .trusted
@@ -585,13 +585,13 @@ impl Mesh {
         }
         let Some(&key) = self.routes.get(&dst) else {
             if let Some(key) = self.held_routes.get(&dst) {
-                self.tcp.held_packet(*key, data, &self.device.tun);
+                self.tcp.held_packet(*key, data, &mut self.device);
             }
             return;
         };
         let connection = self.links.get(&key).map(|link| &link.conn);
         if let Some(peer) = self.peers.get(&key) {
-            if self.tcp.packet(peer, connection, data, &self.device.tun) {
+            if self.tcp.packet(peer, connection, data, &mut self.device) {
                 if connection.is_none() && self.tcp.needs_connection(key) {
                     self.pending.entry(key).or_default();
                     self.attempt(key, true);
@@ -725,7 +725,7 @@ impl Mesh {
             for data in pending.packets.drain(..) {
                 self.outbound(&data);
             }
-            self.tcp.flush_packets(&self.device.tun);
+            self.tcp.flush_packets(&mut self.device);
         }
     }
     fn inbound(&mut self, data: Data) -> Result<()> {
@@ -739,7 +739,7 @@ impl Mesh {
                 }
                 if let Some((src, dst)) = packet::addresses(&bytes) {
                     if dst == self.local.address && self.routes.get(&src) == Some(&key) {
-                        match self.device.tun.try_send(&bytes) {
+                        match crate::device::packets::send_packet(&self.device.tun, &bytes) {
                             Ok(_) => (),
                             Err(e)
                                 if matches!(
