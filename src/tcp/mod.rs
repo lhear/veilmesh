@@ -21,6 +21,7 @@ use tokio::{
 
 pub(crate) use wire::Event;
 pub(crate) const PER_PEER: u32 = 64;
+pub(crate) const MAX_STREAM_WINDOW: u32 = 16 * 1024 * 1024;
 const TOTAL: usize = 256;
 type Id = [u8; 16];
 

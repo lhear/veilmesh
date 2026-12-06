@@ -108,10 +108,13 @@ impl Identity {
             .mtu_discovery_config(None);
         // Absorb bursts from the tunnel and UDP socket before Quinn evicts queued datagrams.
         let datagram_buffer = 512 * 1024;
+        let stream_window = crate::tcp::MAX_STREAM_WINDOW;
+        let connection_window = 2 * stream_window;
         t.max_concurrent_bidi_streams(crate::tcp::PER_PEER.into())
             .max_concurrent_uni_streams(0u8.into())
-            .stream_receive_window((4u32 * 1024 * 1024).into())
-            .receive_window((16u32 * 1024 * 1024).into())
+            .stream_receive_window(stream_window.into())
+            .receive_window(connection_window.into())
+            .send_window(connection_window.into())
             .datagram_receive_buffer_size(Some(datagram_buffer))
             .datagram_send_buffer_size(datagram_buffer);
         let interval = u64::from(cfg.keepalive_secs);

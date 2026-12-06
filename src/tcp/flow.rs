@@ -17,7 +17,7 @@ use tokio::{
 // Retain bytes until the peer has put them in its surviving local TCP socket.
 // This bounds replay memory and propagates backpressure to the application.
 const MIN_WINDOW: usize = 128 * 1024;
-pub(super) const MAX_WINDOW: usize = 4 * 1024 * 1024;
+const MAX_WINDOW: usize = super::MAX_STREAM_WINDOW as usize;
 pub(super) const RECOVERY: Duration = Duration::from_secs(90);
 
 // Store each payload once, including its wire length. Fully acknowledged
