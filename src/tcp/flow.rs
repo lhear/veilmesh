@@ -159,6 +159,19 @@ impl Flow {
             conn.clone(),
         ));
     }
+    pub fn park_after_idle_timeout(&mut self) {
+        let idle = self.established && self.cursor.is_some() && !self.has_pending_data();
+        self.detach();
+        if idle {
+            self.recover_until = None;
+        }
+    }
+    fn has_pending_data(&self) -> bool {
+        self.base != self.replay.end
+            || self.local_fin && !self.confirmed_fin
+            || self.peer_fin && !self.applied_fin
+            || self.local_fin && self.applied_fin
+    }
     pub fn detach(&mut self) {
         self.link = None;
         self.transport = None;
@@ -293,6 +306,17 @@ impl Flow {
         self.grow_window(budget);
         let window = self.window.min(self.peer_window);
         let socket = self.local.socket();
+        if socket.state() == State::Closed
+            && self.established
+            && self.link.is_none()
+            && !(self.applied_fin && self.local_fin)
+        {
+            // A local application can reset a parked socket. Resume once so that
+            // dropping its stream also delivers the reset to the far end.
+            self.recover_until.get_or_insert(now + RECOVERY);
+            self.deadline = None;
+            return Ok(false);
+        }
         ensure!(
             socket.state() != State::Closed || self.applied_fin && self.local_fin,
             "local TCP reset"
@@ -328,6 +352,9 @@ impl Flow {
         if self.peer_fin && !self.applied_fin && self.incoming.is_empty() && socket.may_send() {
             socket.close();
             self.applied_fin = true;
+        }
+        if self.link.is_none() && self.has_pending_data() {
+            self.recover_until.get_or_insert(now + RECOVERY);
         }
         self.fill_writer();
         self.deadline = self.local.poll(tun, None)?;
@@ -481,6 +508,19 @@ mod tests {
         assert!(f.recover_until.is_none());
         f.recover_until = Some(Instant::now());
         assert!(f.frame(state(0)).is_err());
+    }
+
+    #[test]
+    fn idle_timeout_parks_only_synchronized_flows_without_pending_data() {
+        let mut f = flow();
+        f.established = true;
+        f.frame(state(0)).unwrap();
+        f.park_after_idle_timeout();
+        assert!(f.recover_until.is_none());
+        f.frame(state(0)).unwrap();
+        f.replay.push(b"unacknowledged");
+        f.park_after_idle_timeout();
+        assert!(f.recover_until.is_some());
     }
 
     #[test]

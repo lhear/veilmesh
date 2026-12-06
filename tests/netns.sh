@@ -101,6 +101,9 @@ if [[ $mode != tcp ]]; then
     echo 'advertise_ipv6 = "2001:db8::1"' >>a.toml
     echo 'advertise_ipv6 = "2001:db8::2"' >>b.toml
 fi
+if [[ -n ${VM_TEST_IDLE_SECS:-} ]]; then
+    sed -i 's/^keepalive_secs = 15$/keepalive_secs = 0/' a.toml b.toml
+fi
 export RUST_LOG=veilmesh=debug
 "$bin" -c a.toml >a.log 2>&1 &
 apid=$!

@@ -51,7 +51,7 @@ jobs:
         run: |
           sudo apt-get install -y mosquitto mosquitto-clients nftables
           bin="target/$MUSL/release/veilmesh"
-          sudo tests/netns.sh "$bin"
+          sudo env VM_TEST_IDLE_SECS=66 tests/netns.sh "$bin"
           sudo env VM_TEST_TRANSPORT=tls VM_TEST_A=fd10:100::2/64 VM_TEST_B=fd10:100::3/64 tests/netns.sh "$bin"
           sudo env VM_TEST_TRANSPORT=wss VM_TEST_FFI="target/$TARGET/release/libveilmesh.so" tests/netns.sh "$bin"
       - uses: actions/upload-artifact@v6

@@ -38,7 +38,11 @@ def exchange(index):
         conn.sendall(b"E")
         assert conn.recv(1) == b"E"
         if index == 1 and idle:
+            def handshakes():
+                return Path("a.log").read_text().count("QUIC session established")
+            before = handshakes()
             time.sleep(idle)
+            assert handshakes() == before, "idle socket caused a new QUIC handshake"
         conn.sendall(payload)
         conn.shutdown(socket.SHUT_WR)
         with conn.makefile("rb") as reader:

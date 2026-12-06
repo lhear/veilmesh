@@ -580,6 +580,10 @@ impl Mesh {
         let connection = self.links.get(&key).map(|link| &link.conn);
         if let Some(peer) = self.peers.get(&key) {
             if self.tcp.packet(peer, connection, data, &self.device.tun) {
+                if connection.is_none() && self.tcp.needs_connection(key) {
+                    self.pending.entry(key).or_default();
+                    self.attempt(key, true);
+                }
                 return;
             }
         }
@@ -745,9 +749,14 @@ impl Mesh {
                     .get(&key)
                     .is_some_and(|l| l.conn.stable_id() == id)
                 {
-                    self.links.remove(&key);
-                    self.tcp.detach(key);
-                    if self.tcp.active(key) {
+                    let link = self.links.remove(&key).unwrap();
+                    let idle = self.cfg.interface.keepalive_secs == 0
+                        && matches!(
+                            link.conn.close_reason(),
+                            Some(quinn::ConnectionError::TimedOut)
+                        );
+                    self.tcp.disconnected(key, idle);
+                    if self.tcp.needs_connection(key) {
                         self.pending.entry(key).or_default();
                     }
                 }
@@ -766,7 +775,7 @@ impl Mesh {
             .retain(|key, link| self.tcp.active(*key) || link.last_data.elapsed() < linger);
         self.retain_pending(|_, pending| pending.started.elapsed() < EPISODE);
         for key in self.routes.values() {
-            if self.tcp.active(*key) && !self.links.contains_key(key) {
+            if !self.links.contains_key(key) && self.tcp.needs_connection(*key) {
                 self.pending.entry(*key).or_default();
             }
         }

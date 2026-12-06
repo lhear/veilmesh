@@ -104,6 +104,11 @@ impl Streams {
     pub fn active(&self, peer: Key) -> bool {
         self.flows.keys().any(|key| key.peer == peer)
     }
+    pub fn needs_connection(&self, peer: Key) -> bool {
+        self.flows
+            .iter()
+            .any(|(k, f)| k.peer == peer && f.recover_until.is_some())
+    }
     pub fn deadline(&self) -> Option<Instant> {
         self.next_timer
     }
@@ -188,9 +193,16 @@ impl Streams {
         self.next_timer = self.flows.values().filter_map(Flow::next_poll).min();
     }
     pub fn detach(&mut self, peer: Key) {
+        self.disconnected(peer, false);
+    }
+    pub fn disconnected(&mut self, peer: Key, idle_timeout: bool) {
         for (k, f) in &mut self.flows {
             if k.peer == peer {
-                f.detach();
+                if idle_timeout {
+                    f.park_after_idle_timeout();
+                } else {
+                    f.detach();
+                }
             }
         }
         self.next_timer = self.flows.values().filter_map(Flow::next_poll).min();
@@ -362,10 +374,8 @@ impl Streams {
             Event::Writable(_) => (),
             Event::Finished(_) => f.written(),
             Event::Failed(_) => {
-                if conn.close_reason().is_some() {
-                    f.detach();
-                    self.schedule(k);
-                } else {
+                // The connection reader handles transport loss for all its flows.
+                if conn.close_reason().is_none() {
                     self.remove(k, tun);
                 }
                 return;
