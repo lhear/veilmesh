@@ -284,7 +284,20 @@ impl Streams {
             local: seg.src_port(),
             remote: seg.dst_port(),
         };
-        if !self.flows.contains_key(&k) {
+        if let Some(f) = self.flows.get_mut(&k) {
+            if f.established && conn.is_some() {
+                match f.local.ingest(tun, bytes) {
+                    Ok(()) => {
+                        if !self.dirty.contains(&k) {
+                            self.dirty.push(k);
+                        }
+                    }
+                    Err(_) => self.remove(k, tun),
+                }
+            } else {
+                self.drive(k, tun, Some(bytes));
+            }
+        } else {
             let Some(conn) = conn else { return false };
             if !ordinary_syn(&seg) {
                 return false;
@@ -312,20 +325,6 @@ impl Streams {
                     self.dial(k, conn, false);
                 }
                 Err(e) => tracing::debug!("TCP open: {e:#}"),
-            }
-        } else {
-            let f = self.flows.get_mut(&k).unwrap();
-            if f.established && conn.is_some() {
-                match f.local.ingest(tun, bytes) {
-                    Ok(()) => {
-                        if !self.dirty.contains(&k) {
-                            self.dirty.push(k);
-                        }
-                    }
-                    Err(_) => self.remove(k, tun),
-                }
-            } else {
-                self.drive(k, tun, Some(bytes));
             }
         }
         true
